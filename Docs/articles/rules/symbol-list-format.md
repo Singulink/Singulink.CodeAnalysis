@@ -445,7 +445,7 @@ An entry for a member of a type also says that the type never hands itself to an
 On a member of an assembly that was not built with the analyzer, two markers say what the analyzer cannot see:
 
 - `borrows` is needed on a member that gets at a non-copyable value other than by value: by a reference, in a container, in a view or through a pointer. Without it the use gets a warning (SCA1024).
-- `new` is needed on a member for a container that it hands out to count as new: without it the container is stored.
+- `new` is needed on a member for a container that it hands out to count as new: without it the container is stored. A member of the non-copyable type itself needs it too. For a method that returns a sequence of non-copyable values, `drains` does the same.
 
 See [Code Not Built With the Analyzer](unchecked-code.md).
 

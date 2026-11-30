@@ -471,7 +471,8 @@ unchecked code. Each promises what only a checked body holds. Marks that only re
 - **A type's own members are trusted with its own values,** the receiver and a parameter of the type itself. `handle.Free()` on a
   struct of a third-party library has to work. A member of the type that takes another non-copyable type is judged like any other.
 - **A non-copyable value returned by value is a new value,** since nothing could check otherwise. A container that unchecked code hands
-  out is stored unless a `new` entry says otherwise.
+  out is stored unless a `new` entry says otherwise, or a `drains` entry for a sequence of non-copyable values. A type's own members are
+  no exception: they are trusted with the value that they are called on, not with the containers that they hand out of it.
 
 #### Unchecked Code Behind a Checked Type
 
@@ -1389,7 +1390,7 @@ the list markers, containers, messages and `NonCopyableErrorsAsWarnings` with bo
 | A simpler rule for patterns: nothing else may touch a part that a member runs on | Gave a warning on every list pattern over a struct whose length and indexer are not `readonly` |
 | Taking each pattern to call a member again | Wrong: the compiler evaluates a member once for a whole pattern or `switch` and shares the result |
 | Deconstructing a local in place | Wrong: the compiler copies the right side of a deconstruction into a temporary first, a local included |
-| Taking the temporary of an `in` argument that is not a variable for harmless | The callee holds a second instance of a stored guard for the length of the call, and a callee is not a `readonly` member. It gets a warning |
+| Taking the temporary of an `in` argument that is not a variable for harmless with any callee | The callee holds a second instance of a stored guard for the length of the call. Only a checked body or a `borrows` entry says that the callee only reads it, and a value that carries a non-copyable type and comes out of the call could hold what the copy holds. Any other such argument gets a warning |
 | Following the build configuration for the copy that a `switch` makes | A warning that comes and goes with the configuration would be worse than one that is strict |
 | Taking a reference to refer to something | Taken back after advice from people who write such code; see [Null References](#null-references) |
 | Counting more reads as proofs that a reference refers to something | Each needed its own account of what the compiler leaves out, different by reference and by compiler |
@@ -1419,7 +1420,7 @@ gets a warning. These were accepted:
 | `ManualResetValueTaskSourceCore<T>.GetResult` in a value task source | `GetResult` leaves the result in the core until `Reset`, so the warning is accurate; it is suppressed there | [Value Task Sources](Docs/articles/rules/listed-members.md#value-task-sources) |
 | A lambda of an expression tree that keeps its parameter (SCA1032) | The lambda is not made into a delegate where it stands, so nothing says what its callers take, and it is judged as a method is. A tree that is compiled and run that way is rare | [Lambdas](Docs/articles/rules/keeping-containers.md#lambdas) |
 | A `switch` statement over a stored local, in an optimized build | The compiler copies the local only in a build that is not optimized, or with a `when`; the analyzer does not follow the configuration | [Read-only References and Temporary Copies](Docs/articles/rules/read-only-references.md) |
-| An `in` argument that is not a variable, over a stored value | The callee holds a second instance for the call | [Read-only References and Temporary Copies](Docs/articles/rules/read-only-references.md) |
+| An `in` argument that is not a variable, over a stored value, where a value that carries a non-copyable type comes out of the call, or the callee is not known to only read | A checked body hands out only a new value, but the analyzer judges what comes out as for a `readonly` member of a temporary copy, and nothing checks a callee without a checked body | [Arguments for In Parameters](Docs/articles/rules/read-only-references.md#arguments-for-in-parameters) |
 | A union written by hand with `[Union]`, matched through `TryGetValue` | Judged as a box like every union: strict, and safe, since such a union is rare and its `Value` boxes a copy anyway | [Boxes and Unions](Docs/articles/rules/boxes.md) |
 | A generic that names a deeper construction of itself in its base list, or two that do it through each other (`C<T> : IEquatable<C<C<T>>>`) | The walks over its base types reach their bound and take the answer that leads to a report: a conversion of `C<PG>` to its own interface gets SCA1023, and under the updated rules a report about `C<PG>` is strict | [Generic That Expands Itself](Docs/articles/guides/correct-code-with-warnings.md#generic-that-expands-itself) |
 | `[NotNullRef]` on every method that a project declares (SCA1047) | The claim is not checked, and nothing else shows that someone looked | [Null References](Docs/articles/rules/null-references.md) |

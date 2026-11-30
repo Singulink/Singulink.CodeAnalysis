@@ -9,7 +9,8 @@ The analyzer checks the code of the project, and of every assembly that was buil
 - **Your project, a library that was built with the analyzer, and the framework need nothing from you.** The rest of the rules are about any other assembly.
 - **Passing a value by value is always fine:** the value is moved, as into any callee.
 - **A member that gets at a non-copyable value in any other way** gets a warning until a [symbol list entry](symbol-list-format.md) with `borrows` vouches for it (SCA1024).
-- **A container that such a member hands out counts as stored,** unless a symbol list entry marks the member `new`.
+- **A container that such a member hands out counts as stored,** unless a symbol list entry marks the member `new`, or `drains` for a sequence. This includes a member of the non-copyable type itself, and what a delegate made from such a member hands out.
+- **A method of checked code that has no body,** such as an `extern` method with `[UnsafeAccessor]`, hands out a stored container in the same way.
 - **An assembly that can use a non-copyable type of a project or a library** is reported once (SCA1025), unless a `trusted` line vouches for it.
 - **Marks that grant something count as absent** on such code. Marks that only restrict are honoured from anywhere.
 
@@ -36,7 +37,7 @@ The build files of the package add an assembly attribute to every project that r
 - **A project with `GenerateAssemblyInfo` set to `false`** gets nothing from the item that the package adds, and writes the attribute itself, with the version of the analyzer that it is built with as the value:
 
   ```cs
-  [assembly: System.Reflection.AssemblyMetadata("Singulink.CodeAnalysis.Analyzed", "1.0.1")]
+  [assembly: System.Reflection.AssemblyMetadata("Singulink.CodeAnalysis.Analyzed", "1.0.2")]
   ```
 
   The line is only for such a project. A project that generates its assembly info gets the line from the package, and must not write it as well: the assembly would then carry two markers.
@@ -103,24 +104,51 @@ A member that the compiler calls for an operation, without the code naming it, i
 
 The members of the non-copyable type itself stay trusted with values of that type: with the receiver, and with a parameter of the type itself. `handle.Free()` on a struct of a library has to work.
 
-A member of the type that gets at another non-copyable value, or at a container, even one of its own type, is judged like any other member: `Lease.Grab(ref Guard)` needs its entry.
+A member of the type that gets at another non-copyable value, or at a container, even one of its own type, is judged like any other member: `Lease.Grab(ref Guard)` needs its entry. So is a container that a member of the type hands out: see [Containers Handed Out by Unchecked Code](#containers-handed-out-by-unchecked-code).
 
 The [built-in framework symbol list](framework-symbol-list.md) has the members of the framework that get at one of its built-in non-copyable types in this way. A test of the analyzer scans the shared frameworks for every such member.
 
 ## Containers Handed Out by Unchecked Code
 
-**A container that a member of unchecked code hands out is stored, unless a [symbol list entry](symbol-list-format.md) marks the member `new`.** Nothing checks that no one else holds it.
+**A container that a member of unchecked code hands out is stored, unless a [symbol list entry](symbol-list-format.md) marks the member `new`.** Nothing checks that no one else holds it. A `drains` entry says the same as `new` for a method that returns a sequence of non-copyable values: the sequence takes each element out of its source.
 
 - This applies to the result of a call, and to what comes out through an `out` argument, which is stored whatever code it comes from.
-- A read from it is a read from a stored container (SCA1030), and returning it is returning a container that something else holds (SCA1031). The message names the member and the `new` entry.
-- The same holds for what a member that the compiler calls hands out: the `GetEnumerator` and `Current` of a `foreach` and the `GetResult` of an `await`.
+- It applies to a member of the non-copyable type itself as well. The member is trusted with the value that it is called on, but what it hands out can be what that value holds: `job.GetTickets()` can hand out the list that the job keeps. On a temporary copy, as in `_jobs[i].GetTickets()`, the list is the one that the stored job holds, and is stored in the same way.
+- A read from it is a read from a stored container (SCA1030), and returning it is returning a container that something else holds (SCA1031). The message names the member and the `new` entry. Where a line of a symbol list file already names the member without `new`, the message says to change that line, since a second line for it has no effect.
+- The same holds for what a member that the compiler calls hands out: the `GetEnumerator` and `Current` of a `foreach` and the `GetResult` of an `await`. An operator and a conversion are members like any other, as `op_Addition` is for `(pack + 1)[0]`.
 - A non-copyable value that a member returns by value stays a new value: nothing could check otherwise.
 
 ```cs
 Lease first = ThirdParty.Leases.Create()[0];   // SCA1030 until a symbol list file has 'M:ThirdParty.Leases.Create;new'
+Ticket next = _jobs[i].GetTickets()[0];        // SCA1030 until a symbol list file has 'M:ThirdParty.Job.GetTickets;new'
+Job job = ThirdParty.Job.Create();             // OK: a non-copyable value that a member returns by value is new
 ```
 
+**A delegate that is made from such a member hands out what the member does,** so making it gets SCA1031, as for a member on the symbol list that hands out a stored container. That holds for a bound and an open method group and a static member, wherever the compiler makes the delegate: in a variable, a field initializer, an argument, a return value or a collection element. A lambda that calls the member is checked code, and its `return` gets SCA1031 instead. A delegate that unchecked code made itself is a value that it hands out like any other:
+
+```cs
+Func<List<Ticket>> tickets = owner.GetTickets; // SCA1031 until a symbol list file has 'M:ThirdParty.Owner.GetTickets;new'
+Func<List<Ticket>> made = owner.GetFactory();  // OK: the library made the delegate
+```
+
+A delegate that is made only to be removed from an event or from another delegate, as in `Changed -= owner.GetTickets;`, is never called, so it gets no warning.
+
 **An object of a class of unchecked code that derives from a container type, or implements one, is never new for the members that it inherits.** An example is `class Leases : List<Lease>` in such a library, whose own code decides what it holds, and nothing checks that code. No `new` entry changes that, and the message says so instead of suggesting one. This extends the rule for [a class that derives from a container on the symbol list](listed-members.md#classes-that-derive-from-a-container-on-the-symbol-list).
+
+#### Methods Without a Body
+
+**A method of checked code that has no body hands out what code outside the compilation gives it,** so nothing checks that no one else holds a container that it returns. That is an `extern` method, such as one with `[DllImport]`, `[UnsafeAccessor]` or `[MethodImpl(MethodImplOptions.InternalCall)]`, and a partial method whose implementing part is missing, as for `[LibraryImport]` before its source generator has run. Such a container is stored, as one that unchecked code hands out, unless a symbol list entry marks the method `new`. A partial method whose implementing part is in the compilation, generated or not, has that part's body and is checked as usual:
+
+```cs
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "GetTickets")]
+static extern List<Ticket> CallGetTickets(ref Job job);
+
+Ticket first = CallGetTickets(ref job)[0];     // SCA1030 until a symbol list file has the method with 'new'
+```
+
+A method of a referenced assembly that was built with the analyzer is judged in the same way as one in source. The analyzer knows such a method by what the compiler writes into the assembly: `[DllImport]`, the implementation flag of an internal call or of a method that the runtime implements, and the `[UnsafeAccessor]` attribute. The members of a delegate type, such as its `Invoke`, are not among them: what a delegate hands out is judged where it is made.
+
+Only what such a method hands out is judged in this way. Its parameters, and marks such as `[MovedFrom]` on them, count as for any other method of checked code.
 
 ## Unchecked Code Behind a Checked Type
 

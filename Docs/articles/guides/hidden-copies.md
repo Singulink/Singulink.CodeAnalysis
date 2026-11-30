@@ -52,7 +52,7 @@ Move the stored value out first:
 if (NonCopyable.Move(ref _maybe) is { } held) held.Dispose();   // OK: moved out first
 ```
 
-The compiler makes the same copy when such a value is passed to an `in` parameter: see [Arguments for In Parameters](../rules/read-only-references.md#arguments-for-in-parameters).
+The compiler makes the same copy when such a value is passed to an `in` parameter. A callee whose body is checked only reads it, so that copy does no harm: see [Arguments for In Parameters](../rules/read-only-references.md#arguments-for-in-parameters).
 
 ## Patterns and Switch Statements
 

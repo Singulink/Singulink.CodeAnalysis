@@ -33,7 +33,7 @@ List<LockGuard> Build()
 ```
 
 - **One stored branch** of a `?:`, a `??` or a `switch` expression is enough for a warning.
-- **An iterator** keeps running after it has yielded. So a local that it yields at two places, or in a loop when the local is declared outside that loop, gets a warning as well.
+- **An iterator** keeps running after it has yielded. So a local that it can yield again before it assigns the local anew, around a loop of any kind or at another `yield return`, gets a warning as well: see [Yielding the Local Again](owned-locals.md#yielding-the-local-again).
 - **An array and an <xref:System.ArraySegment`1>** are containers like any other: a method that returns an array field gets a warning.
 - **A <xref:System.Span`1>, a <xref:System.ReadOnlySpan`1>, a <xref:System.Memory`1> and a <xref:System.ReadOnlyMemory`1>** are not checked: they cannot become an interface, and every by-value read of an element through one gets a warning whatever it came from.
 - **The getter of a property or an indexer** is not checked, because every caller treats its result as stored anyway. Nor is a container that goes out through an `out` or `ref` parameter, which always lands in a variable.

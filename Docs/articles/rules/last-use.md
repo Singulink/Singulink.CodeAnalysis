@@ -94,6 +94,7 @@ LockGuard taken = NonCopyable.Move(ref array[0]);   // OK
 
 - **A container parameter** is the caller's, and is never moved from.
 - **A container that is read out of a non-copyable value**, by a field, a deconstruction or a pattern, stays stored at the last use of that value, as it is everywhere else.
+- **A local in a `finally` after a `return` of it** is the caller's as well, and so is a local that an iterator uses after a `yield return` of it, until the local is assigned anew: see [After the Local Is Handed Out](owned-locals.md#after-the-local-is-handed-out).
 
 ## What Counts as the Last Use
 
@@ -188,6 +189,23 @@ finally { guard.Dispose(); }           // SCA1016: ...and the 'finally' still us
 
 try { return guard; }                  // OK: the 'finally' resets the variable
 finally { guard = default; }
+```
+
+A `return` of a local that holds a container hands the caller the container itself. A `finally` after it reads from a container that the caller holds as well, so a by-value read of an element there is a copy, even at the last use of the local. A `finally` that first assigns the local a new container reads from that one:
+
+```cs
+var list = new List<LockGuard> { myLock.Enter() };
+try { return list; }                   // hands the list over...
+finally { list[0].Dispose(); }         // SCA1030: ...and disposes a copy of the guard that the caller gets
+```
+
+The same holds after a `yield return` of the local, on every path from it that does not assign the local anew. A read at the last use on a branch that no `yield return` of the local reaches is a move as usual.
+
+The hand-off takes place where the `return` or the `yield return` evaluates the local, so a read that the statement evaluates after it is a copy as well. In `return (list, list[0]);` the tuple holds the list before its element is read. Where an inner `finally`, which always runs first, assigns the local anew, a `finally` further out reads from the new container. After a `yield return`, that holds only for an inner `finally` that assigns a constant before it runs anything else, since other code can throw and leave the local as it is: see [After the Local Is Handed Out](owned-locals.md#after-the-local-is-handed-out).
+
+```cs
+var list = new List<LockGuard> { myLock.Enter() };
+return (list, list[0]);                // SCA1030: the caller gets the list and a copy of its guard
 ```
 
 ## Variables That Are Never Moved From

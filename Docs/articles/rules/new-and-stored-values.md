@@ -45,7 +45,7 @@ The result of an assignment is a read of its target. `Take(_held = myLock.Enter(
 ```cs
 Take(_held = myLock.Enter());      // SCA1003: the field has the guard, and Take gets a copy
 
-Look(_held = myLock.Enter());      // OK: Look takes its parameter by 'in'
+Look(_held = myLock.Enter());      // OK: Look takes its parameter by 'in', and only reads the copy
 ```
 
 The same goes for `+=` and `??=`. The result gets a warning wherever it is taken by value:
@@ -55,7 +55,7 @@ The same goes for `+=` and `??=`. The result gets a warning wherever it is taken
 - as the receiver of an extension method that takes it by value;
 - in a `using` statement.
 
-You get no warning where nothing uses the result, as in a statement, a discard or a member of an object initializer. You also get none where the code that uses the result takes a reference to it, as an `in` argument does.
+You get no warning where nothing uses the result, as in a statement, a discard or a member of an object initializer. You also get none where the code that uses the result only reads it, as a field read does, or an `in` parameter of a callee that only reads: see [Arguments for In Parameters](read-only-references.md#arguments-for-in-parameters).
 
 ## Locals and Parameters
 

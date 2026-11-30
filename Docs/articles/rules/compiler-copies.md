@@ -105,6 +105,8 @@ pile += myLock.Enter();                       // OK: a new value is moved in
 pile += _held;                                // SCA1003: a copy of the stored guard
 ```
 
+The right side of a compound assignment with a static operator is the right operand of that operator, and gets the judgment of `total = total + _held`. For a parameter of either kind of operator that takes it by `in` or `ref readonly`, it is an argument for such a parameter: a variable is passed by reference, and a temporary copy is fine where the operator only reads it. See [Arguments for In Parameters](read-only-references.md#arguments-for-in-parameters).
+
 ## Spreads
 
 `[.. span]` reads every element by value, like a `foreach` with a by-value variable, even over a view that a call has just returned (SCA1030):

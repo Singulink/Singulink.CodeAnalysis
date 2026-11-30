@@ -60,6 +60,8 @@ A caller's local that holds a container stays the caller's own after it was pass
 - a new value;
 - a local that is the method's own, which is then the caller's and not the method's to return.
 
+**A local is left there once.** Where the code can reach an assignment that leaves the local in the parameter from one that has left it there already, without assigning the local anew, both get SCA1041. That holds around a loop of any kind, a `goto` back included, and on from an assignment in a `finally` or a `catch`, wherever it goes next: what the method moved out of the parameter in between holds the same container as the caller.
+
 Leaving a field in it, such as a cached completed task, gets a warning at the assignment (SCA1041), and so does passing the parameter by reference to something that can assign anything to it.
 
 ```cs
