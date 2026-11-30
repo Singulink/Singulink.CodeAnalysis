@@ -169,8 +169,14 @@ public sealed partial class DoNotCopyValueAnalyzer
 
         /// <summary>
         /// Gets a value indicating whether a temporary copy of a value is only the receiver of a member that cannot change it: a readonly
-        /// method or getter, a member that the struct inherits from a class, or a field. Such a copy does no harm.
+        /// method or getter, a member that the struct inherits from a class, a member of an extension block that takes its receiver by
+        /// 'in' or 'ref readonly', or a field. Such a copy does no harm.
         /// </summary>
+        /// <remarks>
+        /// A member of an extension block that takes its receiver by value is given the copy, as it is given a copy of a stored value
+        /// that it is used on in place: 'list[i].Release()' with 'extension(Guard guard)' hands the copy that the indexer made to
+        /// the member, which can dispose it. A member that the list marks 'borrows' only reads it.
+        /// </remarks>
         private bool IsOnlyReceiverOfReadOnlyMember(IOperation? temporary)
         {
             // The compiler cannot tell which members of a type parameter are readonly.
@@ -178,33 +184,233 @@ public sealed partial class DoNotCopyValueAnalyzer
                 return false;
 
             return temporary.Parent switch {
-                IInvocationOperation invocation when ReferenceEquals(temporary, invocation.Instance) =>
-                    invocation.TargetMethod.IsReadOnly || invocation.TargetMethod.ContainingType is { IsReferenceType: true },
-                IPropertyReferenceOperation propertyReference when ReferenceEquals(temporary, propertyReference.Instance) =>
-                    (IsSetMethodInvocation(propertyReference) ? propertyReference.Property.SetMethod : propertyReference.Property.GetMethod) is { IsReadOnly: true },
+                IInvocationOperation invocation when ReferenceEquals(temporary, invocation.Instance) => NonCopyableTypes.GetExtensionReceiver(invocation.TargetMethod) is { } receiver
+                    ? OnlyReadsExtensionReceiver(receiver, invocation.TargetMethod)
+                    : invocation.TargetMethod.IsReadOnly || invocation.TargetMethod.ContainingType is { IsReferenceType: true },
+                IPropertyReferenceOperation propertyReference when ReferenceEquals(temporary, propertyReference.Instance) => NonCopyableTypes.GetExtensionReceiver(propertyReference.Property) is { } receiver
+                    ? OnlyReadsExtensionReceiver(receiver, propertyReference.Property)
+                    : (IsSetMethodInvocation(propertyReference) ? propertyReference.Property.SetMethod : propertyReference.Property.GetMethod) is { IsReadOnly: true },
                 IFieldReferenceOperation fieldReference => ReferenceEquals(temporary, fieldReference.Instance),
+
+                // An index from the end or a range calls the indexer or the Slice on the copy, and the length where it needs one, each
+                // judged as where it is called by name: 'list[i][^1]' as 'list[i][list[i].Count - 1]'.
+                IImplicitIndexerReferenceOperation implicitIndexer when ReferenceEquals(temporary, implicitIndexer.Instance) =>
+                    OnlyReads(implicitIndexer.IndexerSymbol, IsAssignedTo(implicitIndexer)) &&
+                    (!CarriedSymbols.NeedsLength(implicitIndexer.Argument) || OnlyReads(implicitIndexer.LengthSymbol, isSet: false)),
                 _ => false,
             };
+
+            bool OnlyReadsExtensionReceiver(IParameterSymbol receiver, ISymbol member) => receiver.RefKind switch {
+                RefKind.In or RefKind.RefReadOnlyParameter => true,
+                RefKind.None => types.IsBorrowing(member),
+                _ => false,
+            };
+
+            bool OnlyReads(ISymbol member, bool isSet) => NonCopyableTypes.GetExtensionReceiver(member) is { } receiver
+                ? OnlyReadsExtensionReceiver(receiver, member)
+                : member switch {
+                    IMethodSymbol method => method.IsReadOnly || method.ContainingType is { IsReferenceType: true },
+                    IPropertySymbol property => (isSet && property.SetMethod is not null ? property.SetMethod : property.GetMethod) is { IsReadOnly: true },
+                    _ => false,
+                };
         }
 
         /// <summary>
         /// Gets a value indicating whether a temporary copy that a member hands out is only read: it is only the receiver of a member
-        /// that cannot change it, and nothing that carries a non-copyable type comes out of it. A field of a non-copyable type that
-        /// is read out of it is a copy of what the stored value still holds, and has to be only read in the same way. What a readonly
-        /// member hands out of it is one too: 'GetResult' of the awaiter of a stored value task hands out the result that the task
-        /// still holds.
+        /// that cannot change it, and what comes out of it is judged as if it were read in place from the stored value. A field of a
+        /// non-copyable type that is read out of it is a copy of what the stored value still holds, and has to be only read in the
+        /// same way. A value that carries a non-copyable type and that a readonly member hands out of it is one too: 'GetResult' of
+        /// the awaiter of a stored value task hands out the result that the task still holds. A container that is a reference is
+        /// no copy: see <see cref="IsStoredReferenceOutOfTemporary"/>.
         /// </summary>
         private bool IsOnlyReadAsTemporary(IOperation? temporary)
         {
             RuntimeHelpers.EnsureSufficientExecutionStack();
+
+            if (IsOnlyReadByCallee(temporary))
+                return true;
+
+            // A temporary that is made out of the copy, as a conditional with it as a branch is, is judged in its place.
+            if (temporary is not null && temporary.Type is not ITypeParameterSymbol && FindTemporaryMadeOf(temporary) is var made && !ReferenceEquals(made, temporary))
+                return IsOnlyReadAsTemporary(made);
 
             if (!IsOnlyReceiverOfReadOnlyMember(temporary))
                 return false;
 
             return temporary!.Parent switch {
                 IFieldReferenceOperation field => !types.IsNonCopyableType(field.Type) || IsOnlyReadAsTemporary(field),
-                var member => !types.Carries(member?.Type),
+                var member => !types.Carries(member?.Type) || IsStoredReferenceOutOfTemporary(member!),
             };
+        }
+
+        /// <summary>
+        /// Gets the temporary that the code makes out of a temporary copy, where it makes one: a conditional, a 'switch' expression or a
+        /// '??' with the copy as a branch, and a conversion that gives a value, as to a nullable, through each of them. The copy itself
+        /// where it makes none.
+        /// </summary>
+        private static IOperation FindTemporaryMadeOf(IOperation temporary)
+        {
+            var made = temporary;
+
+            while (true)
+            {
+                switch (made.Parent)
+                {
+                    case IConversionOperation { OperatorMethod: null } conversion when conversion.Conversion.IsIdentity || GivesTemporaryValue(conversion):
+                    case IConditionalOperation { IsRef: false } conditional when !ReferenceEquals(conditional.Condition, made):
+                    case ICoalesceOperation:
+                        made = made.Parent;
+                        continue;
+
+                    case ISwitchExpressionArmOperation arm when ReferenceEquals(arm.Value, made) && arm.Parent is ISwitchExpressionOperation:
+                        made = arm.Parent;
+                        continue;
+                }
+
+                return made;
+            }
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether a temporary copy of a value is only read by the member that it is passed to: it is the
+        /// argument or the operand for an 'in' or 'ref readonly' parameter, of a member that can only read through the reference, and
+        /// nothing that carries a non-copyable type comes out of the call, nor a ref struct, which can refer to the copy. The call is
+        /// judged as if the stored value itself were passed by reference, as the receiver of a readonly member is, with the same
+        /// condition on what comes out of it: see <see cref="IsOnlyReadAsTemporary"/>.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The copy reaches the parameter as it is, or as a temporary made out of it: a conditional, a 'switch' expression or a '??'
+        /// with it as a branch, and a conversion that gives a value, as to a nullable. Each of them is only read in the same way.
+        /// </para>
+        /// <para>
+        /// A member only reads through the reference where its body is checked, for a parameter of a concrete type or of a marked
+        /// type parameter, or where a list entry marks it 'borrows'. A member of unchecked code that gets at the value by reference
+        /// is reported for that at the call (SCA1024), until such an entry vouches for it, and that answers for the copy too. Any
+        /// other callee keeps the copy reported: a member without a body, a member that the rules of generic code judge, a member
+        /// of unchecked code that is trusted with its own type, and a function pointer.
+        /// </para>
+        /// <para>
+        /// What a checked body writes to an 'out' or 'ref' argument is checked in that body, as for a readonly member. For a callee
+        /// whose body is not checked, an 'out' or 'ref' argument that carries a non-copyable type keeps the copy reported: what comes
+        /// out through it is judged at the call by what went in, and the copy would count as new there.
+        /// </para>
+        /// </remarks>
+        private bool IsOnlyReadByCallee(IOperation? temporary)
+        {
+            // The compiler cannot tell which members of a type parameter are readonly, so a value of one is not judged here either.
+            if (temporary is null || temporary.Type is ITypeParameterSymbol)
+                return false;
+
+            var passed = FindTemporaryMadeOf(temporary);
+            ISymbol? member;
+            IParameterSymbol? parameter;
+            var arguments = ImmutableArray<IArgumentOperation>.Empty;
+
+            switch (passed.Parent)
+            {
+                case IArgumentOperation { Parameter: var taking } argument:
+                    parameter = taking;
+                    (member, arguments) = argument.Parent switch {
+                        IInvocationOperation invocation => (invocation.TargetMethod, invocation.Arguments),
+                        IObjectCreationOperation creation => ((ISymbol?)creation.Constructor, creation.Arguments),
+                        IPropertyReferenceOperation propertyReference => (propertyReference.Property, propertyReference.Arguments),
+                        _ => (null, arguments),
+                    };
+                    break;
+
+                case IBinaryOperation { OperatorMethod: { } binaryOperator, IsLifted: false } binary:
+                    member = binaryOperator;
+                    parameter = binaryOperator.Parameters.ElementAtOrDefault(ReferenceEquals(binary.LeftOperand, passed) ? 0 : 1);
+                    break;
+
+                // The right side of a compound assignment is an operand of the operator, the second of a static one and the argument
+                // of an instance one, as in 'a = a + x' and 'a.op_AdditionAssignment(x)'.
+                case ICompoundAssignmentOperation { OperatorMethod: { } compoundOperator, IsLifted: false } compound when ReferenceEquals(compound.Value, passed):
+                    member = compoundOperator;
+                    parameter = compoundOperator.Parameters.ElementAtOrDefault(compoundOperator.IsStatic ? 1 : 0);
+                    break;
+
+                case IUnaryOperation { OperatorMethod: { } unaryOperator, IsLifted: false }:
+                    member = unaryOperator;
+                    parameter = unaryOperator.Parameters.ElementAtOrDefault(0);
+                    break;
+
+                case IConversionOperation { OperatorMethod: { } conversionOperator }:
+                    member = conversionOperator;
+                    parameter = conversionOperator.Parameters.ElementAtOrDefault(0);
+                    break;
+
+                default:
+                    return false;
+            }
+
+            // A parameter of another type takes a value of its own, as that of a lifted operator does.
+            if (member is null ||
+                parameter is not { RefKind: RefKind.In or RefKind.RefReadOnlyParameter } ||
+                !SymbolEqualityComparer.Default.Equals(parameter.Type, passed.Type))
+            {
+                return false;
+            }
+
+            bool isChecked = NonCopyableTypes.HasCheckedBody(member) &&
+                types.GetUse(member).Kind is MemberUseKind.Checked or MemberUseKind.MarkedContainer &&
+                (parameter.OriginalDefinition.Type is not ITypeParameterSymbol declared || NonCopyableTypes.IsMarkedNonCopyable(declared));
+
+            // A member of unchecked code that SCA1024 is reported for answers for the copy with that report.
+            bool isVouchedForOrReported = types.IsBorrowing(member) || (!AnalyzedAssemblies.IsOfAnalyzedAssembly(member) && types.FindUncheckedInbound(member) is not null);
+
+            if (!isChecked && !isVouchedForOrReported)
+                return false;
+
+            if (!isChecked)
+            {
+                foreach (var argument in arguments)
+                {
+                    if (argument.Parameter is { RefKind: RefKind.Out or RefKind.Ref } written && types.Carries(written.Type))
+                        return false;
+                }
+            }
+
+            // What comes out of the call is judged as what a readonly member hands out of the copy. A ref struct can refer to the copy
+            // itself, whatever its fields are.
+            var call = passed.Parent is IArgumentOperation { Parent: { } callOfArgument } ? callOfArgument : passed.Parent!;
+
+            if (call.Type is null or { SpecialType: SpecialType.System_Void })
+                return true;
+
+            return !call.Type.IsRefLikeType && (!types.Carries(call.Type) || IsStoredReferenceOutOfTemporary(call));
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether a readonly member hands a container that is a reference out of a temporary copy, and what
+        /// it hands out is judged as stored, or as new for a reason that the member gives by itself and that has nothing to do with
+        /// the copy. The reference is the one that the stored value holds, so no non-copyable value is copied, and every use of it is
+        /// judged as for a reference that is read in place: a property hands out a stored container, a member of unchecked code hands
+        /// out a stored one unless its list entry says otherwise, and a method of checked code hands out what its body is checked to
+        /// hand out. See <see cref="NonCopyableTypes.HandsOutNewContainerByItself"/>.
+        /// </summary>
+        /// <remarks>
+        /// A listed member hands out a container that is as new as what it was called on. The copy counts as new for that, because
+        /// the copy itself is what is reported, so a container that such a member makes out of it stays a reported copy: 'AsTask'
+        /// of a value task that is read from a stored list makes a task that hands out what the stored value task still holds. A
+        /// value of a marked type parameter is not such a reference, also where the type parameter is constrained to a class: the
+        /// analyzer judges it as a non-copyable value, so what comes out of the copy is a copy of it.
+        /// </remarks>
+        private bool IsStoredReferenceOutOfTemporary(IOperation member)
+        {
+            if (member.Type is not { IsReferenceType: true } type || !types.IsContainer(type))
+                return false;
+
+            // An index from the end or a range hands out what its indexer or Slice does.
+            ISymbol? symbol = member switch {
+                IInvocationOperation invocation => invocation.TargetMethod,
+                IPropertyReferenceOperation propertyReference => propertyReference.Property,
+                IImplicitIndexerReferenceOperation implicitIndexer => implicitIndexer.IndexerSymbol,
+                _ => null,
+            };
+
+            return symbol is not null && (!IsNew(member) || types.HandsOutNewContainerByItself(symbol, type));
         }
 
         /// <summary>
@@ -270,7 +476,7 @@ public sealed partial class DoNotCopyValueAnalyzer
 
         /// <summary>
         /// Checks an operand of a user-defined operator, which is an argument of the operator method: a new value is moved into the parameter,
-        /// a stored one can be passed by reference, and a stored one that the operator takes by value is copied, which is reported. Gets the
+        /// a stored variable can be passed by reference, and a stored one that the operator takes by value is copied, which is reported. Gets the
         /// operand if this has judged it, and null for one that the operator does not take as it is, as with a lifted operator: that is left
         /// to the visit of the operand.
         /// </summary>
@@ -287,9 +493,21 @@ public sealed partial class DoNotCopyValueAnalyzer
             if (!SymbolEqualityComparer.Default.Equals(parameter.Type, operand.Type))
                 return null;
 
-            // An operator that a list marks 'borrows' only reads the copy.
-            if (!CanAssign(Acquire(operand), parameter.RefKind) && !(parameter.RefKind is RefKind.None && types.IsBorrowing(operatorMethod)))
+            // An operand for an 'in' or 'ref readonly' parameter that is not a variable is copied into a temporary, as an argument is: it
+            // is judged as passed by value, unless the operator only reads the copy. An operator that a list marks 'borrows' only reads
+            // a copy that it takes by value.
+            var refKind = parameter.RefKind;
+            bool isTemporary = refKind is RefKind.In or RefKind.RefReadOnlyParameter && !IsVariable(operand);
+
+            if (isTemporary)
+                refKind = RefKind.None;
+
+            if (!CanAssign(Acquire(operand), refKind) &&
+                !(refKind is RefKind.None && types.IsBorrowing(operatorMethod)) &&
+                !(isTemporary && IsOnlyReadByCallee(operand)))
+            {
                 Report(Rules.CopyOfStoredValue, operand.Syntax, $"'{Display(operatorMethod)}' receives", operand.Type, GetHandlerHint(operand));
+            }
 
             return operand;
         }
@@ -808,8 +1026,10 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// <summary>
         /// Gets the end of the advice for a value that is read or created out of a stored one, by what the stored one is. A
         /// variable, a field or an element can be moved out of. What a property or a call hands out by value cannot: no reference
-        /// to it can be taken, so the message does not name NonCopyable.Move there. A listed member reads from what it is called on,
-        /// so the stored value is looked for behind it: in 'await _task.ConfigureAwait(false)' it is the field.
+        /// to it can be taken, so the message does not name NonCopyable.Move there, nor for a field of such a temporary copy. A
+        /// listed member reads from what it is called on, so the stored value is looked for behind it: in
+        /// 'await _task.ConfigureAwait(false)' it is the field. An index from the end and a range are the indexer and the Slice that
+        /// they call.
         /// </summary>
         private string GetAdviceForStoredSource(IOperation? from, bool isRead)
         {
@@ -835,12 +1055,27 @@ public sealed partial class DoNotCopyValueAnalyzer
                         from = instance;
                         continue;
 
+                    // An index from the end or a range is the indexer or the Slice that it calls.
+                    case IImplicitIndexerReferenceOperation { Instance: var instance, IndexerSymbol: var listed } when types.GetUse(listed).ListedKind is MemberUseKind.Listed:
+                        from = instance;
+                        continue;
+
                     case IPropertyReferenceOperation { Property: { ReturnsByRef: false, ReturnsByRefReadonly: false } property }:
                         handsOut = property;
                         break;
 
                     case IInvocationOperation { TargetMethod: { ReturnsByRef: false, ReturnsByRefReadonly: false } method }:
                         handsOut = method;
+                        break;
+
+                    case IImplicitIndexerReferenceOperation { IndexerSymbol: var indexer } when ReturnsByValue(indexer):
+                        handsOut = indexer;
+                        break;
+
+                    // A field of a value that a member hands out by value is a part of that temporary copy, which cannot be moved
+                    // out of: 'await _jobs[i].Pending'.
+                    case IFieldReferenceOperation { Instance: { } instance } when GetMemberOfTemporary(instance) is { } member:
+                        handsOut = member;
                         break;
                 }
 
@@ -854,6 +1089,36 @@ public sealed partial class DoNotCopyValueAnalyzer
                 ? ", or use a reference"
                 : $". What '{Display(handsOut.OriginalDefinition)}' hands out stays with what holds it and cannot be moved out of: make the value in this " +
                     "method and hand it to the object, as a completion source is made in the method that returns its 'Task'";
+
+            // The member that hands out by value the struct that a field is read from, through the fields of a struct around it.
+            static ISymbol? GetMemberOfTemporary(IOperation instance)
+            {
+                while (true)
+                {
+                    switch (instance)
+                    {
+                        case IParenthesizedOperation parenthesized:
+                            instance = parenthesized.Operand;
+                            continue;
+
+                        case IFieldReferenceOperation { Instance: { Type.IsValueType: true } outer }:
+                            instance = outer;
+                            continue;
+
+                        case IPropertyReferenceOperation { Type.IsValueType: true, Property: var property } when ReturnsByValue(property):
+                            return property;
+
+                        case IInvocationOperation { Type.IsValueType: true, TargetMethod: var method } when ReturnsByValue(method):
+                            return method;
+
+                        case IImplicitIndexerReferenceOperation { Type.IsValueType: true, IndexerSymbol: var indexer } when ReturnsByValue(indexer):
+                            return indexer;
+
+                        default:
+                            return null;
+                    }
+                }
+            }
         }
 
         /// <summary>

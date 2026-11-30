@@ -293,7 +293,7 @@ public class StoredValueTests
         Verify.ReadFromStoredContainer(6, "'List<T>.this[int]'", "Guard", canBeMoved: false),
         Verify.ReadFromStoredContainer(7, "'List<T>.this[int]'", "Guard", canBeMoved: false),
         Verify.ReadFromStoredContainer(8, "'List<T>.this[int]'", "Guard", canBeMoved: false),
-        Verify.ReadFromStoredContainer(9, "'List<T>.this[int]'", "Guard"),
+        Verify.ReadFromStoredContainer(9, "'List<T>.this[int]'", "Guard", canBeMoved: false),
         Verify.ReadFromStoredContainer(10, "'List<T>.this[int]'", "Guard", canBeMoved: false),
         Verify.CopyByAssignmentIntoVariable(11, "Guard", "k"),
         Verify.CopyByAssignmentIntoVariable(12, "Guard", "l"),
@@ -512,14 +512,14 @@ public class StoredValueTests
         Verify.ReadFromStoredContainer(0, "'List<T>.this[int]'", "Guard"),
         Verify.ReadFromStoredContainer(1, "'await'", "Guard"),
         Verify.ReadFromStoredContainer(2, "'List<T>.this[int]'", "Guard"),
-        Verify.ReadFromStoredContainer(3, "'List<T>.this[int]'", "Guard"),
+        Verify.ReadFromStoredContainer(3, "'List<T>.this[int]'", "Guard", canBeMoved: false),
         Verify.ReadFromStoredContainer(4, "'List<T>.this[int]'", "Guard"),
         Verify.ReadFromStoredContainer(5, "'List<T>.this[int]'", "Guard"),
-        Verify.ReadFromStoredContainer(6, "'await'", "Guard"),
+        Verify.ReadFromStoredContainer(6, "'await'", "Guard", canBeMoved: false),
         Verify.ReadFromStoredContainer(7, "'List<T>.this[int]'", "Guard"),
         Verify.ReadFromStoredContainer(8, "'List<T>.this[int]'", "Guard"),
         Verify.ReadFromStoredContainer(9, "'Task<TResult>.Result'", "Guard"),
-        Verify.ReadFromStoredContainer(10, "'List<T>.this[int]'", "Guard"));
+        Verify.ReadFromStoredContainer(10, "'List<T>.this[int]'", "Guard", canBeMoved: false));
 
     [TestMethod]
     public Task CreatedValue_IsAsNewAsWhatIsPutIntoIt() => Verify.AnalyzerAsync(
@@ -786,11 +786,13 @@ public class StoredValueTests
                 int value = (_held = rwLock.Enter()).Value;
             }
 
-            // An assignment is a value and not a variable: an 'in' parameter is given a temporary copy of it.
+            // An assignment is a value and not a variable: an 'in' parameter is given a temporary copy of it, which a checked callee
+            // only reads.
             void ToAnInParameter(RwLock rwLock)
             {
-                Look({|#19:_held = rwLock.Enter()|});
-                ({|#20:_held = rwLock.Enter()|}).ByReference();
+                Look(_held = rwLock.Enter());
+                LookReadOnly(_held = rwLock.Enter());
+                (_held = rwLock.Enter()).ByReference();
             }
 
             void InALoop()
@@ -847,9 +849,7 @@ public class StoredValueTests
         Verify.CopyByReturn(15, "Guard"),
         Verify.CopyByReturn(16, "Guard"),
         Verify.CopyByReturn(17, "Guard"),
-        Verify.CopyByAssignment(18, "Guard"),
-        Verify.CopyOfStoredValue(19, "'C.Look(in Guard)' receives", "Guard"),
-        Verify.CopyOfStoredValue(20, "'Extensions.ByReference(in Guard)' receives", "Guard"));
+        Verify.CopyByAssignment(18, "Guard"));
 
     [TestMethod]
     public Task OperationWithNoJudgment_IsAStoredValueWhereUsedByValue() => Verify.AnalyzerAsync(
@@ -908,8 +908,11 @@ public class StoredValueTests
         Verify.CopyOfStoredValue(5, "'C.Take(Guard)' receives", "Guard"),
         Verify.CopyOfStoredValue(6, "'C.Take(Guard)' receives", "Guard"));
 
+    // The compiler copies an argument for an 'in' or 'ref readonly' parameter that is not a variable into a temporary, and passes a
+    // reference to that. A checked callee can only read through the reference: a copy or a member that is not readonly gets a
+    // warning in its own body. So the copy does no harm, as on the receiver of a readonly member. By value it is a copy as before.
     [TestMethod]
-    public Task ArgumentForAnInParameterThatIsNotAVariable_IsPassedByValue() => Verify.AnalyzerAsync(
+    public Task ArgumentForAnInParameterThatIsNotAVariable_IsATemporaryCopyThatTheCalleeOnlyReads() => Verify.AnalyzerAsync(
         $$"""
         using System;
 
@@ -924,18 +927,31 @@ public class StoredValueTests
             static void LookAtNullable(in Guard? guard) { }
             static void Read(ref readonly Guard guard) { }
 
-            // The compiler copies each argument into a temporary and passes a reference to that. A conditional is reported with each branch
-            // that is not new, as by value.
             void Stored(bool flag, int k)
             {
-                Take({|#6:flag ? {|#7:_a|} : {|#8:_b|}|});
-                Look({|#0:flag ? {|#9:_a|} : {|#10:_b|}|});
-                Look({|#1:{|#11:_maybe|} ?? {|#12:_a|}|});
-                Look({|#2:k switch { 0 => _a, _ => _b }|});
-                Look({|#3:(Guard)_maybe!|});
-                LookAtNullable({|#4:_a|});
-                Read({|#5:flag ? {|#13:_a|} : {|#14:_b|}|});
+                Look(flag ? _a : _b);
+                Look(_maybe ?? _a);
+                Look(k switch { 0 => _a, _ => _b });
+                Look((Guard)_maybe!);
+                Look(_a = default);
+                LookAtNullable(_a);
+                LookAtNullable(flag ? _a : _b);
+                Read(flag ? _a : _b);
             }
+
+            // Locals that are used again are stored values in the same way.
+            void Locals(bool flag, RwLock rwLock)
+            {
+                Guard first = rwLock.Enter();
+                Guard second = rwLock.Enter();
+                Look(flag ? first : second);
+                LookAtNullable(first);
+                first.Dispose();
+                second.Dispose();
+            }
+
+            // By value the conditional is a copy, reported with each branch that is not new.
+            void ByValue(bool flag) => Take({|#0:flag ? {|#1:_a|} : {|#2:_b|}|});
 
             // A new value is fine, as it is by value.
             void New(bool flag, RwLock rwLock)
@@ -945,7 +961,7 @@ public class StoredValueTests
                 LookAtNullable(rwLock.Enter());
             }
 
-            // A variable is passed by reference, as before.
+            // A variable is passed by reference.
             void Variables(Guard[] array)
             {
                 Look(_a);
@@ -958,19 +974,298 @@ public class StoredValueTests
 
         {{Sources.Guard}}
         """,
-        Verify.CopyOfStoredValue(0, "'C.Look(in Guard)' receives", "Guard"),
-        Verify.CopyOfStoredValue(1, "'C.Look(in Guard)' receives", "Guard"),
-        Verify.CopyOfStoredValue(2, "'C.Look(in Guard)' receives", "Guard"),
-        Verify.CopyOfStoredValue(3, "'C.Look(in Guard)' receives", "Guard"),
-        Verify.CopyOfStoredValue(4, "'C.LookAtNullable(in Guard?)' receives", "Guard?"),
-        Verify.CopyOfStoredValue(5, "'C.Read(ref readonly Guard)' receives", "Guard"),
-        Verify.CopyOfStoredValue(6, "'C.Take(Guard)' receives", "Guard"),
-        Verify.UnsupportedUse(7, "Guard", "FieldReference"),
-        Verify.UnsupportedUse(8, "Guard", "FieldReference"),
-        Verify.UnsupportedUse(9, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(0, "'C.Take(Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(1, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(2, "Guard", "FieldReference"));
+
+    // Inside the callee, the 'in' parameter is a read-only reference like any other: what would harm the temporary copy gets a
+    // warning there. The same body given a variable of the caller would harm that variable just the same.
+    [TestMethod]
+    public Task ArgumentForAnInParameterThatIsNotAVariable_WhatHarmsTheCopyIsReportedInTheCallee() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+
+        class C
+        {
+            private Guard _a;
+            private Guard _b;
+            private Guard _kept;
+
+            static void Take(Guard guard) { }
+
+            void Misuse(in Guard guard)
+            {
+                Guard copy = {|#0:guard|};
+                {|#1:guard|}.Dispose();
+                Take({|#2:guard|});
+                _kept = {|#3:guard|};
+                LookWith(guard, static (in Guard g) => {|#4:g|}.Dispose());
+            }
+
+            static void LookWith(in Guard guard, Looker looker) => looker(in guard);
+
+            void Call(bool flag) => Misuse(flag ? _a : _b);
+        }
+
+        delegate void Looker(in Guard guard);
+
+        {{Sources.Guard}}
+        """,
+        Verify.CopyByAssignment(0, "Guard"),
+        Verify.MemberOnReadOnlyReference(1, "Guard", "Guard.Dispose()"),
+        Verify.CopyOfStoredValue(2, "'C.Take(Guard)' receives", "Guard"),
+        Verify.CopyByAssignment(3, "Guard"),
+        Verify.MemberOnReadOnlyReference(4, "Guard", "Guard.Dispose()"));
+
+    // A temporary copy for an 'in' or 'ref readonly' parameter is only read where nothing that carries a non-copyable type comes out
+    // of the call, as for a readonly member: a value, a nullable, a tuple, a span, a ref struct, a reference, an enumerator. What a
+    // member returns could hold what the copy holds. A container that is a reference is no copy, and is judged as stored.
+    [TestMethod]
+    public Task ArgumentForAnInParameterThatIsNotAVariable_StaysACopyWhereANonCopyableValueComesOut() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+        using System.Collections.Generic;
+        using Singulink.CodeAnalysis;
+
+        ref struct View
+        {
+            public ref readonly Guard Guard;
+
+            public View(ref readonly Guard guard) => Guard = ref guard;
+        }
+
+        class C
+        {
+            private Guard _a;
+            private Guard _b;
+            private Guard _kept;
+            private readonly List<Guard> _guards = new();
+
+            static Guard Make(in Guard guard) => default;
+            static Guard? MakeMaybe(in Guard guard) => default;
+            static (Guard, int) MakeTuple(in Guard guard) => default;
+            static ReadOnlySpan<Guard> MakeSpan(in Guard guard) => default;
+            static View MakeView(ref readonly Guard guard) => new(in guard);
+            static ref readonly Guard Same(ref readonly Guard guard) => ref guard;
+            static List<Guard>.Enumerator Enumerate(in Guard guard) => default;
+            static int Width(in Guard guard) => guard.Value;
+            [return: Borrowed]
+            List<Guard> Guards(in Guard guard) => _guards;
+            static List<Guard> NewGuards(in Guard guard) => new();
+            static void Fill(in Guard guard, out Guard filled) => filled = default;
+
+            int Calls(bool flag)
+            {
+                var made = Make({|#0:flag ? {|#10:_a|} : {|#11:_b|}|});
+                var maybe = MakeMaybe({|#1:flag ? {|#12:_a|} : {|#13:_b|}|});
+                var tuple = MakeTuple({|#2:flag ? {|#14:_a|} : {|#15:_b|}|});
+                var span = MakeSpan({|#3:flag ? {|#16:_a|} : {|#17:_b|}|});
+                int viewed = MakeView({|#4:flag ? {|#18:_a|} : {|#19:_b|}|}).Guard.Value;
+                int same = Same({|#5:flag ? {|#20:_a|} : {|#21:_b|}|}).Value;
+                var enumerator = Enumerate({|#6:flag ? {|#22:_a|} : {|#23:_b|}|});
+
+                // Nothing that carries a non-copyable type, or a container that is a reference. What a checked body writes to an
+                // 'out' argument is checked there.
+                int width = Width(flag ? _a : _b);
+                var guards = Guards(flag ? _a : _b);
+                var created = NewGuards(flag ? _a : _b);
+                Fill(flag ? _a : _b, out var filled);
+                filled.Dispose();
+                return width;
+            }
+
+            // The container that comes out is judged as the method's body hands it out: here it is stored.
+            Guard First(bool flag) => {|#7:Guards(flag ? _a : _b)[0]|};
+        }
+
+        {{Sources.Guard}}
+        """,
+        Verify.CopyOfStoredValue(0, "'C.Make(in Guard)' receives", "Guard"),
         Verify.UnsupportedUse(10, "Guard", "FieldReference"),
-        Verify.UnsupportedUse(11, "Guard?", "FieldReference"),
+        Verify.UnsupportedUse(11, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(1, "'C.MakeMaybe(in Guard)' receives", "Guard"),
         Verify.UnsupportedUse(12, "Guard", "FieldReference"),
         Verify.UnsupportedUse(13, "Guard", "FieldReference"),
-        Verify.UnsupportedUse(14, "Guard", "FieldReference"));
+        Verify.CopyOfStoredValue(2, "'C.MakeTuple(in Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(14, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(15, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(3, "'C.MakeSpan(in Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(16, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(17, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(4, "'C.MakeView(ref readonly Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(18, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(19, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(5, "'C.Same(ref readonly Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(20, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(21, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(6, "'C.Enumerate(in Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(22, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(23, "Guard", "FieldReference"),
+        Verify.ReadFromStoredContainer(7, "'List<T>.this[int]'", "Guard", canBeMoved: false));
+
+    // Only a callee that is known to only read takes the temporary copy as a reference: one with a body that the analyzer checks, for
+    // a parameter of a concrete type or of a marked type parameter, or one that the list marks 'borrows'. Any other callee is given
+    // the copy as by value: a method without a body, a parameter of a type parameter that is not marked, a function pointer, and a
+    // member that the rules of generic code judge. A temporary copy of a value of a type parameter is judged in the same way, since
+    // the compiler cannot tell which of its members are readonly.
+    [TestMethod]
+    public Task ArgumentForAnInParameterThatIsNotAVariable_StaysACopyForACalleeThatIsNotKnownToOnlyRead() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+        using System.Runtime.CompilerServices;
+        using System.Runtime.InteropServices;
+        using Singulink.CodeAnalysis;
+
+        sealed class Mixer
+        {
+            public static Guard operator +(Mixer mixer, in Guard guard) => default;
+
+            public static int operator -(Mixer mixer, in Guard guard) => 0;
+        }
+
+        unsafe class C
+        {
+            private Guard _a;
+            private Guard _b;
+
+            [DllImport("native")]
+            static extern int LookNative(in Guard guard);
+
+            static int LookMarked<[NonCopyable] T>(in T value) => 0;
+
+            static int LookAny<T>(in T value) => 0;
+
+            int Calls(bool flag, delegate*<in Guard, int> pointer, Mixer mixer)
+            {
+                int width = LookNative({|#0:flag ? {|#10:_a|} : {|#11:_b|}|});
+                width += pointer({|#1:flag ? {|#12:_a|} : {|#13:_b|}|});
+                width += {|#2:LookAny({|#3:flag ? {|#14:_a|} : {|#15:_b|}|})|};
+                var mixed = mixer + ({|#4:flag ? _a : _b|});
+
+                // A marked type parameter of checked code, a member that the list marks 'borrows', and an operator that hands out
+                // nothing that carries a non-copyable type.
+                width += LookMarked(flag ? _a : _b);
+                bool isNull = Unsafe.IsNullRef(flag ? _a : _b);
+                return width + (mixer - (flag ? _a : _b));
+            }
+        }
+
+        sealed class Pool<[NonCopyable] T>
+        {
+            private T _a = default!;
+            private T _b = default!;
+
+            static int Look(in T value) => 0;
+
+            int Calls(bool flag) => Look({|#5:flag ? {|#18:_a|} : {|#19:_b|}|});
+        }
+
+        {{Sources.Guard}}
+        """,
+        Verify.CopyOfStoredValue(0, "'C.LookNative(in Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(10, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(11, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(1, "'delegate*<in Guard, int>' receives", "Guard"),
+        Verify.UnsupportedUse(12, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(13, "Guard", "FieldReference"),
+        Verify.UnlistedMember(2, "C.LookAny<T>(in T)", "Guard", "T", "M:C.LookAny``1(``0@)"),
+        Verify.CopyOfStoredValue(3, "'C.LookAny<Guard>(in Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(14, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(15, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(4, "'Mixer.operator +(Mixer, in Guard)' receives", "Guard"),
+        Verify.CopyOfStoredValue(5, "'Pool<T>.Look(in T)' receives", "T"),
+        Verify.UnsupportedUse(18, "T", "FieldReference"),
+        Verify.UnsupportedUse(19, "T", "FieldReference"));
+
+    // Every way in which a temporary copy reaches an 'in' or 'ref readonly' parameter of checked code is judged alike: the receiver
+    // of a classic extension method, an argument of a method, a local function, a delegate, a constructor or an indexer, an operand
+    // of an operator or a conversion, the 'Add' of a collection initializer, a call with an interpolated-string handler, and the
+    // value of '?.'. A parameter that takes the value by value is given a copy, and so is a 'params' collection.
+    [TestMethod]
+    public Task ArgumentForAnInParameterThatIsNotAVariable_IsJudgedAlikeOnEveryWayIn() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+        using System.Collections;
+        using System.Runtime.CompilerServices;
+
+        static class Guards
+        {
+            public static int Width(this in Guard guard) => guard.Value;
+            public static int ReadWidth(this ref readonly Guard guard) => guard.Value;
+            public static int WidthOfCopy(this Guard guard) => guard.Value;
+        }
+
+        delegate int Measure(in Guard guard);
+
+        [InterpolatedStringHandler]
+        ref struct GuardMessage
+        {
+            public GuardMessage(int literalLength, int formattedCount, in Guard guard) { }
+
+            public void AppendLiteral(string text) { }
+        }
+
+        sealed class Board : IEnumerable
+        {
+            public Board() { }
+
+            public Board(in Guard guard) { }
+
+            public int this[in Guard guard] => guard.Value;
+
+            public static int operator +(Board board, in Guard guard) => 0;
+
+            public static int operator -(in Guard guard, Board board) => 0;
+
+            public static explicit operator Board(in Guard guard) => new();
+
+            public void Add(in Guard guard) { }
+
+            public void Log(in Guard guard, [InterpolatedStringHandlerArgument("guard")] GuardMessage message) { }
+
+            public IEnumerator GetEnumerator() => null!;
+        }
+
+        class C
+        {
+            private Guard _a;
+            private Guard _b;
+            private Guard? _maybe;
+
+            static void Take(Guard guard) { }
+            static void TakeAll(params Guard[] guards) { }
+
+            int Ways(bool flag, Measure measure, Board board)
+            {
+                int width = (flag ? _a : _b).Width() + (flag ? _a : _b).ReadWidth() + LocalLook(flag ? _a : _b) + measure(flag ? _a : _b);
+                var made = new Board(flag ? _a : _b);
+                width += board[flag ? _a : _b] + (board + (flag ? _a : _b)) + ((flag ? _a : _b) - board);
+                var converted = (Board)(flag ? _a : _b);
+                var filled = new Board { flag ? _a : _b };
+                board.Log(flag ? _a : _b, $"logging");
+                width += _maybe?.Width() ?? 0;
+                return width;
+
+                static int LocalLook(in Guard guard) => guard.Value;
+            }
+
+            void ByValue(bool flag)
+            {
+                Take({|#0:flag ? {|#1:_a|} : {|#2:_b|}|});
+                int width = ({|#3:flag ? {|#4:_a|} : {|#5:_b|}|}).WidthOfCopy();
+                TakeAll({|#6:flag ? {|#7:_a|} : {|#8:_b|}|});
+            }
+        }
+
+        {{Sources.Guard}}
+        """,
+        Verify.CopyOfStoredValue(0, "'C.Take(Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(1, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(2, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(3, "'Guards.WidthOfCopy(Guard)' receives", "Guard"),
+        Verify.UnsupportedUse(4, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(5, "Guard", "FieldReference"),
+        Verify.CopyOfStoredValue(6, "The array takes", "Guard"),
+        Verify.UnsupportedUse(7, "Guard", "FieldReference"),
+        Verify.UnsupportedUse(8, "Guard", "FieldReference"));
 }

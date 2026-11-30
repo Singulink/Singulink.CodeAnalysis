@@ -349,8 +349,12 @@ public sealed partial class DoNotCopyValueAnalyzer
             var parameterRefKind = operation.Parameter?.RefKind ?? RefKind.None;
 
             // An argument for an 'in' or 'ref readonly' parameter that is not a variable is copied by the compiler into a temporary, and the
-            // reference passed is one to that: the argument is passed by value, and the callee holds a second instance for the call.
-            if (parameterRefKind is RefKind.In or RefKind.RefReadOnlyParameter && !IsVariable(value))
+            // reference passed is one to that: the callee holds a second instance for the call. A callee that can only read through the
+            // reference does no harm with it, as long as nothing that carries a non-copyable type comes out of the call. Any other callee
+            // is judged as for an argument passed by value.
+            bool isTemporary = parameterRefKind is RefKind.In or RefKind.RefReadOnlyParameter && !IsVariable(value);
+
+            if (isTemporary)
                 parameterRefKind = RefKind.None;
 
             // An 'out' argument is written and not read. What the member writes to it is checked by the invocation. Roslyn's rule reports
@@ -358,8 +362,9 @@ public sealed partial class DoNotCopyValueAnalyzer
             if (parameterRefKind is not RefKind.Out && !CanAssign(Acquire(value), parameterRefKind))
             {
                 // A stored value is copied into a by-value parameter, which is reported where the value is visited, unless a list says of the
-                // member that it only reads the copy during the call.
-                if (parameterRefKind is not RefKind.None || !IsArgumentOfBorrowingMember(operation))
+                // member that it only reads the copy during the call. A temporary copy for a reference is judged by what the callee can do
+                // with it.
+                if (isTemporary ? !IsOnlyReadByCallee(value) : (parameterRefKind is not RefKind.None || !IsArgumentOfBorrowingMember(operation)))
                     value = null;
             }
 
@@ -378,7 +383,7 @@ public sealed partial class DoNotCopyValueAnalyzer
                         operation.Value.Syntax,
                         DescribeContainer(operation.Value.Type),
                         operation.Value.Syntax.ToString(),
-                        GetWhyNotOwn(operation.Value, out _) is { } why ? $", because {why}" : string.Empty);
+                        GetWhyNotOwn(operation.Value, out _) is { } why ? $", because {why}" : DescribeHandOffBefore(operation.Value));
             }
 
             // A [MovedFrom] parameter of a container type is left holding only what the caller can own. Something that it is passed to by
@@ -586,13 +591,22 @@ public sealed partial class DoNotCopyValueAnalyzer
 
             // An instance operator ('public void operator +=(int)') runs on the target in place, as a call of an instance method does,
             // and its right side is the argument of that call: a new value is moved in, and a stored one is a copy, which is reported
-            // where the value is visited.
+            // where the value is visited. For an 'in' or 'ref readonly' parameter it is judged as an operand of the operator, as the right
+            // side of a static operator always is, as in 'a = a + x'.
             using var handled = Handle();
 
-            if (operation.OperatorMethod is { IsStatic: false, Parameters: [var taking] })
+            if (operation.OperatorMethod is { IsStatic: false, Parameters: [var taking] } instanceOperator)
             {
                 handled.Add(operation.Target);
-                handled.Add(CanAssign(Acquire(operation.Value), taking.RefKind) ? operation.Value : null);
+
+                if (taking.RefKind is RefKind.In or RefKind.RefReadOnlyParameter)
+                    handled.Add(CheckOperatorOperand(instanceOperator, 0, operation.Value));
+                else
+                    handled.Add(CanAssign(Acquire(operation.Value), taking.RefKind) ? operation.Value : null);
+            }
+            else if (operation.OperatorMethod is { IsStatic: true } staticOperator && !operation.IsLifted)
+            {
+                handled.Add(CheckOperatorOperand(staticOperator, 1, operation.Value));
             }
 
             base.VisitCompoundAssignment(operation);
@@ -627,16 +641,30 @@ public sealed partial class DoNotCopyValueAnalyzer
             CheckTypeInUnsupportedContext(operation);
 
             // A new value is used in place. A stored one is not: 'stored?.Dispose()' disposes a copy that is taken out of the nullable. A
-            // copy that is only the receiver of a readonly member does no harm.
+            // copy that is only the receiver of a readonly member, or only read by a member that it is passed to by reference, does no
+            // harm. A member of an extension block that takes the copy by value is reported as the one that receives it, once.
             var receiver = operation.Operation;
+            var instance = FindConditionalAccessInstance(operation);
 
-            if (!IsNew(receiver) && types.IsNonCopyableType(receiver.Type) && !IsOnlyReceiverOfReadOnlyMember(FindConditionalAccessInstance(operation)))
+            if (!IsNew(receiver) &&
+                types.IsNonCopyableType(receiver.Type) &&
+                !IsOnlyReceiverOfReadOnlyMember(instance) &&
+                !IsOnlyReadByCallee(instance) &&
+                !IsReportedAsExtensionReceiver(instance))
+            {
                 Report(Rules.CopyOfStoredValue, receiver.Syntax, "'?.' runs on", receiver.Type, string.Empty);
+            }
 
             using var handled = Handle();
             handled.Add(receiver);
 
             base.VisitConditionalAccess(operation);
+
+            bool IsReportedAsExtensionReceiver(IOperation? instance) => instance?.Parent switch {
+                IInvocationOperation invocation when ReferenceEquals(instance, invocation.Instance) => IsCopiedIntoExtensionReceiver(instance, invocation.TargetMethod),
+                IPropertyReferenceOperation property when ReferenceEquals(instance, property.Instance) => IsCopiedIntoExtensionReceiver(instance, property.Property),
+                _ => false,
+            };
         }
 
         public override void VisitConversion(IConversionOperation operation)
@@ -818,12 +846,18 @@ public sealed partial class DoNotCopyValueAnalyzer
 
             if (function is not null && operation.Type is INamedTypeSymbol { DelegateInvokeMethod: { } invoke })
             {
+                // A delegate that is made to be removed from an event or from another delegate is never called, so nothing comes out of it.
                 if (NonCopyableTypes.AddsBorrowed(function, invoke))
+                {
                     ReportAbout(Rules.BorrowedNotOnDelegate, Subject.OfDeclared(function.ReturnType), operation.Target.Syntax, Display(function), operation.Type);
-                else if (!NonCopyableTypes.HasBorrowedReturn(invoke) && function.RefKind is RefKind.None && wrappedInvoke is null && types.Carries(invoke.ReturnType))
-                    CheckContainerHandedOutByDelegate(operation, function, invoke);
-                else if (!NonCopyableTypes.HasBorrowedReturn(invoke) && wrappedInvoke is not null && types.LosesHolder(wrappedInvoke.ReturnType, invoke.ReturnType))
-                    Report(Rules.DelegateHandsOutStoredContainer, operation.Target.Syntax, Display(function), wrappedInvoke.ReturnType);
+                }
+                else if (!NonCopyableTypes.HasBorrowedReturn(invoke) && !IsRemovedDelegate(operation))
+                {
+                    if (function.RefKind is RefKind.None && wrappedInvoke is null && types.Carries(invoke.ReturnType))
+                        CheckContainerHandedOutByDelegate(operation, function, invoke);
+                    else if (wrappedInvoke is not null && types.LosesHolder(wrappedInvoke.ReturnType, invoke.ReturnType))
+                        Report(Rules.DelegateHandsOutStoredContainer, operation.Target.Syntax, Display(function), wrappedInvoke.ReturnType);
+                }
 
                 // The parameters that stand behind those of the delegate, one for one.
                 var parameters = GetParametersBehindDelegate(operation.Target, function);
@@ -1026,10 +1060,20 @@ public sealed partial class DoNotCopyValueAnalyzer
             var use = CheckMemberUse(operation.Syntax, operation.IndexerSymbol);
             CheckReceiverType(operation.Syntax, instanceType, operation.IndexerSymbol);
 
+            // What it hands out is judged as what the indexer or Slice hands out where it is called by name: 'list[^1].Width' as 'list[i].Width'.
+            // An indexer that is assigned to hands out nothing, unless its getter runs for a compound assignment.
             if (ReturnsByValue(operation.IndexerSymbol))
-                CheckHandedOutValue(operation.Syntax, operation.IndexerSymbol, use, operation.Type, !types.IsView(instanceType) && AreCarriedValuesNew(operation.Instance));
+            {
+                if (operation.IndexerSymbol is IMethodSymbol || !IsAssignedTo(operation) || IsReadIntoOperator(operation))
+                {
+                    bool inputsAreNew = !types.IsView(instanceType) && AreCarriedValuesNew(operation.Instance);
+                    CheckHandedOutValue(operation.Syntax, operation.IndexerSymbol, use, operation.Type, inputsAreNew, operation.Instance, operation);
+                }
+            }
             else
+            {
                 CheckTypeInUnsupportedContext(operation);
+            }
 
             // Through a read-only reference the compiler calls each of them that is not readonly on a copy. A range whose ends both count
             // from the start needs no length.
@@ -1398,12 +1442,13 @@ public sealed partial class DoNotCopyValueAnalyzer
                 CheckUncheckedInbound(operation.Syntax, setter);
             }
 
-            // A property of a pattern is checked with the pattern, which knows what it reads from.
+            // A property of a pattern is checked with the pattern, which knows what it reads from. The getter of the target of a compound
+            // assignment runs as well, and hands what it reads to the operator.
             if (use.ListedKind is MemberUseKind.Listed &&
                 ReturnsByValue(property) &&
                 types.IsNonCopyableType(operation.Type) &&
                 operation.Parent is not IPropertySubpatternOperation &&
-                !IsSetMethodInvocation(operation))
+                (!IsSetMethodInvocation(operation) || IsReadIntoOperator(operation)))
             {
                 // A view never owns its elements: an element that its indexer hands out by value is a copy, whatever the view came from.
                 bool isElementOfView = property.IsIndexer && IsViewBehindConversions(instance);
@@ -1845,12 +1890,32 @@ public sealed partial class DoNotCopyValueAnalyzer
                 return false;
             }
 
+            return IsAssignedTo(operation);
+        }
+
+        // Whether an operation is the target of an assignment, also inside a tuple that is assigned to.
+        private static bool IsAssignedTo(IOperation operation)
+        {
             IOperation potentialLeftSide = operation;
 
             while (potentialLeftSide.Parent is IParenthesizedOperation or ITupleOperation)
                 potentialLeftSide = potentialLeftSide.Parent;
 
             return potentialLeftSide.Parent is IAssignmentOperation { Target: var target } && target == potentialLeftSide;
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether the getter of a property or an indexer that is assigned to runs as well, and hands what it
+        /// reads to an operator by value: the target of a compound assignment whose operator is static or built in. The compiler
+        /// reads the value, runs the operator on that copy and gives the result to the setter. An operator that is an instance member
+        /// runs on a variable in place, and is not one that a property can be the target of. A '??=' only tests what it reads.
+        /// </summary>
+        private static bool IsReadIntoOperator(IOperation target)
+        {
+            while (target.Parent is IParenthesizedOperation)
+                target = target.Parent;
+
+            return target.Parent is ICompoundAssignmentOperation { OperatorMethod: not { IsStatic: false } } compound && ReferenceEquals(compound.Target, target);
         }
 
         private static bool IsNullConstant(IOperation operation) => operation.ConstantValue is { HasValue: true, Value: null };
@@ -2099,7 +2164,12 @@ public sealed partial class DoNotCopyValueAnalyzer
             if ((operation.Kind is OperationKind.LocalReference or OperationKind.ParameterReference || !IsNew(operation)) && DescribeCopy(operation) is { } what)
                 Report(Rules.CopyOfStoredValue, operation.Syntax, what, type, GetHandlerHint(operation));
             else
-                Report(Rules.UnsupportedUse, operation.Syntax, type, operation.Kind);
+                Report(Rules.UnsupportedUse, operation.Syntax, type, GetKindAsWritten(operation));
+
+            // An index from the end or a range is named as the indexer or the Slice that it calls, as where they are called by name.
+            static OperationKind GetKindAsWritten(IOperation operation) => operation is IImplicitIndexerReferenceOperation { IndexerSymbol: var called }
+                ? called is IMethodSymbol ? OperationKind.Invocation : OperationKind.PropertyReference
+                : operation.Kind;
         }
 
         /// <summary>

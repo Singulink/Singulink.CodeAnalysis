@@ -349,6 +349,628 @@ public class UncheckedCodeTests
         await test.RunAsync();
     }
 
+    // A library of a third party whose non-copyable struct holds containers and hands them out.
+    private const string JobLibrary = """
+        using System;
+        using System.Collections.Generic;
+        using System.Linq;
+        using System.Threading.Tasks;
+        using Singulink.CodeAnalysis;
+
+        namespace Jobs
+        {
+            [NonCopyable]
+            public struct Ticket : IDisposable
+            {
+                public int Id;
+
+                public void Dispose() { }
+            }
+
+            [NonCopyable]
+            public struct Job
+            {
+                public Ticket Inner;
+                private List<Ticket> _tickets;
+                private Task<Ticket> _pending;
+
+                public static Job Create() => default;
+
+                public readonly List<Ticket> Tickets => _tickets;
+
+                public readonly List<Ticket> GetTickets() => _tickets;
+
+                public readonly List<Ticket> Snapshot() => _tickets.ToList();
+
+                public readonly IEnumerable<Ticket> Drain() => _tickets;
+
+                public readonly List<Ticket> Look() => _tickets;
+
+                public readonly Task<Ticket> GetPending() => _pending;
+
+                public readonly Job Clone() => this;
+
+                public readonly Ticket TakeInner() => Inner;
+            }
+
+            public struct Order
+            {
+                public Ticket Inner;
+                private List<Ticket> _tickets;
+
+                public readonly List<Ticket> GetTickets() => _tickets;
+            }
+
+            [NonCopyable]
+            public struct Batch<T>
+            {
+                private List<T> _items;
+
+                public readonly List<T> Items() => _items;
+            }
+        }
+        """;
+
+    // A container that a member of the non-copyable type itself hands out is stored as well, unless a list entry marks the member
+    // 'new', or 'drains' for a sequence: the member is trusted with the value that it is called on, but what it hands out can be
+    // what that value holds. The same goes for a struct that a 'noncopyable' line makes non-copyable. The value is a temporary copy
+    // that is only read where it is a list element, so the list that comes out of it is judged as read in place. A member that
+    // returns a non-copyable value by value, the type itself included, hands out a new value.
+    [TestMethod]
+    public async Task LibraryBuiltWithoutTheAnalyzer_AContainerThatAMemberOfTheNonCopyableTypeHandsOutIsStored()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System.Collections.Generic;
+                using System.Threading.Tasks;
+                using Jobs;
+
+                sealed class C
+                {
+                    private readonly List<Job> _list = new();
+                    private readonly Job[] _array = new Job[4];
+                    private readonly List<Order> _orders = new();
+                    private readonly Order[] _orderArray = new Order[4];
+
+                    void Elements(int i)
+                    {
+                        Ticket byIndex = {|#0:_list[i].GetTickets()[0]|};
+                        Ticket fromTheEnd = {|#1:_list[^1].GetTickets()[0]|};
+                        Ticket inPlace = {|#2:_array[i].GetTickets()[0]|};
+                        Ticket ofProperty = {|#3:_list[i].Tickets[0]|};
+                        Ticket ofOrder = {|#4:_orders[i].GetTickets()[0]|};
+                        Ticket ofOrderInPlace = {|#5:_orderArray[i].GetTickets()[0]|};
+                        Ticket borrowed = {|#6:_array[i].Look()[0]|};
+                    }
+
+                    List<Ticket> ReturnedByIndex(int i) => {|#7:_list[i].GetTickets()|};
+
+                    List<Ticket> ReturnedFromTheEnd() => {|#8:_list[^1].GetTickets()|};
+
+                    List<Ticket> ReturnedInPlace(int i) => {|#9:_array[i].GetTickets()|};
+
+                    async Task<Ticket> Awaited(int i) => {|#10:await _list[i].GetPending()|};
+
+                    async Task<Ticket> AwaitedInPlace(int i) => {|#11:await _array[i].GetPending()|};
+
+                    void Enumerated(int i)
+                    {
+                        foreach (var ticket in {|#12:_list[i].GetTickets()|}) { }
+                        foreach (var ticket in {|#13:_array[i].GetTickets()|}) { }
+                    }
+
+                    // A 'new' entry and a 'drains' entry vouch for what the member hands out, and a value by value is new.
+                    List<Ticket> Vouched(int i)
+                    {
+                        Ticket first = _list[i].Snapshot()[0];
+                        Ticket second = _array[i].Snapshot()[0];
+
+                        foreach (var ticket in _list[^1].Drain()) { }
+                        foreach (var ticket in _array[i].Drain()) { }
+
+                        Job created = Job.Create();
+                        Job cloned = _array[i].Clone();
+                        Ticket inner = _array[i].TakeInner();
+                        return _array[i].Snapshot();
+                    }
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, JobLibrary, analyzed: false, "Jobs"));
+        test.TestState.AdditionalFiles.Add((Verify.ListFileName, """
+            M:Jobs.Job.Snapshot;new
+            M:Jobs.Job.Drain;drains
+            M:Jobs.Job.Look;borrows
+            T:Jobs.Order;noncopyable
+            """));
+
+        const string Tickets = "System.Collections.Generic.List<Jobs.Ticket>";
+
+        test.ExpectedDiagnostics.AddRange([
+            Element(0, "Job.GetTickets()"),
+            Element(1, "Job.GetTickets()"),
+            Element(2, "Job.GetTickets()"),
+            Element(3, "Job.Tickets", "P:Jobs.Job.Tickets"),
+            Element(4, "Order.GetTickets()", "M:Jobs.Order.GetTickets"),
+            Element(5, "Order.GetTickets()", "M:Jobs.Order.GetTickets"),
+            Verify.ReadFromStoredContainer(6, "'List<T>.this[int]'", "Jobs.Ticket", HandedOutByListedMember("Job.Look()", "M:Jobs.Job.Look"), canBeMoved: false),
+            Verify.UnownedContainerReturned(7, "C.ReturnedByIndex(int)", Tickets, HandedOut("Job.GetTickets()", "M:Jobs.Job.GetTickets"), createdHere: false),
+            Verify.UnownedContainerReturned(8, "C.ReturnedFromTheEnd()", Tickets, HandedOut("Job.GetTickets()", "M:Jobs.Job.GetTickets"), createdHere: false),
+            Verify.UnownedContainerReturned(9, "C.ReturnedInPlace(int)", Tickets, HandedOut("Job.GetTickets()", "M:Jobs.Job.GetTickets"), createdHere: false),
+            Verify.ReadFromStoredContainer(10, "'await'", "Jobs.Ticket", HandedOut("Job.GetPending()", "M:Jobs.Job.GetPending"), canBeMoved: false),
+            Verify.ReadFromStoredContainer(11, "'await'", "Jobs.Ticket", HandedOut("Job.GetPending()", "M:Jobs.Job.GetPending"), canBeMoved: false),
+            Verify.ForEachOverStoredList(12, "Jobs.Ticket", "ticket", "list", HandedOut("Job.GetTickets()", "M:Jobs.Job.GetTickets")),
+            Verify.ForEachOverStoredList(13, "Jobs.Ticket", "ticket", "list", HandedOut("Job.GetTickets()", "M:Jobs.Job.GetTickets")),
+        ]);
+
+        await test.RunAsync();
+
+        static DiagnosticResult Element(int location, string member, string id = "M:Jobs.Job.GetTickets") =>
+            Verify.ReadFromStoredContainer(location, "'List<T>.this[int]'", "Jobs.Ticket", HandedOut(member, id), canBeMoved: false);
+    }
+
+    // What counts as new about the result of a member of unchecked code is no reason to judge the container that it hands out of a
+    // temporary copy as read in place: without a list entry nothing vouches for it, so the copy stays reported, as for a member of a
+    // generic struct that the list does not have.
+    [TestMethod]
+    public async Task LibraryBuiltWithoutTheAnalyzer_AnUnlistedMemberGivesNoReasonToJudgeWhatItHandsOutOfACopyAsNew()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System.Collections.Generic;
+                using Jobs;
+
+                sealed class C
+                {
+                    private readonly List<Batch<Ticket>> _list = new();
+                    private readonly Batch<Ticket>[] _array = new Batch<Ticket>[4];
+
+                    List<Ticket> ByIndex(int i) => {|#0:{|#1:_list[i]|}.Items()|};
+
+                    List<Ticket> InPlace(int i) => {|#2:_array[i].Items()|};
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, JobLibrary, analyzed: false, "Jobs"));
+
+        test.ExpectedDiagnostics.AddRange([
+            Verify.ReadFromStoredContainer(1, "'List<T>.this[int]'", "Jobs.Batch<Jobs.Ticket>"),
+            Verify.UnlistedMember(0, "Batch<T>.Items()", "Jobs.Ticket", "T", "M:Jobs.Batch`1.Items"),
+            Verify.UnlistedMember(2, "Batch<T>.Items()", "Jobs.Ticket", "T", "M:Jobs.Batch`1.Items"),
+        ]);
+
+        await test.RunAsync();
+    }
+
+    // What a message says of a container that a member of unchecked code hands out.
+    private static string HandedOut(string member, string id) =>
+        $"'{member}' is a member of an assembly that was not built with the analyzer, so the container that it hands out counts as held by " +
+        $"something else; if it hands out a container that nothing else holds, add '{id};new' to a NonCopyableSymbols.txt file";
+
+    // The same for a member that a line of a symbol list file names without 'new': a second line would have no effect beside it.
+    private static string HandedOutByListedMember(string member, string id) =>
+        $"'{member}' is a member of an assembly that was not built with the analyzer, so the container that it hands out counts as held by " +
+        $"something else; if it hands out a container that nothing else holds, change its line in the symbol list file to '{id};new', since " +
+        "a second line for it has no effect";
+
+    // The same for a member of checked code that has no body.
+    private static string HandedOutWithoutBody(string member, string id) =>
+        $"'{member}' has no body that the analyzer checks, so the container that it hands out counts as held by something else; if it " +
+        $"hands out a container that nothing else holds, add '{id};new' to a NonCopyableSymbols.txt file";
+
+    private const string OwnerLibrary = """
+        using System;
+        using System.Collections.Generic;
+        using Singulink.CodeAnalysis;
+
+        namespace Owners
+        {
+            [NonCopyable]
+            public struct Ticket : IDisposable
+            {
+                public int Id;
+
+                public void Dispose() { }
+            }
+
+            public sealed class Owner
+            {
+                private static readonly List<Ticket> s_shared = new();
+                private readonly List<Ticket> _tickets = new();
+
+                public List<Ticket> GetTickets() => _tickets;
+
+                public IEnumerable<Ticket> Drain() => _tickets;
+
+                public Func<List<Ticket>> GetFactory() => () => _tickets;
+
+                public static List<Ticket> Shared() => s_shared;
+
+                public static List<Ticket> Create() => new();
+            }
+
+            public static class OwnerExtensions
+            {
+                extension(Owner owner)
+                {
+                    public List<Ticket> Of() => owner.GetTickets();
+                }
+            }
+
+            [NonCopyable]
+            public struct Pack
+            {
+                private List<Ticket> _tickets;
+
+                public readonly List<Ticket> Plain() => _tickets;
+
+                public static List<Ticket> operator +(Pack pack, int count) => pack._tickets;
+
+                public static List<Ticket> operator -(Pack pack, int count) => pack._tickets;
+
+                public static explicit operator List<Ticket>(Pack pack) => pack._tickets;
+            }
+        }
+        """;
+
+    // A delegate that is made from a member of unchecked code hands out what that member does when it is called by name: a container
+    // that something else holds, unless a list entry says 'new', or 'drains' for a sequence. That holds for a bound and an open method
+    // group, a static member and a member of an extension block, wherever the compiler makes the delegate. A lambda that only calls
+    // the member is checked code, which returns what the member hands out. A delegate that unchecked code made itself is a value
+    // like any other that it hands out.
+    [TestMethod]
+    public async Task LibraryBuiltWithoutTheAnalyzer_ADelegateMadeFromAMemberHandsOutWhatTheMemberDoes()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System;
+                using System.Collections.Generic;
+                using Owners;
+                using Singulink.CodeAnalysis;
+
+                [NonCopyable]
+                struct Job
+                {
+                    private readonly Func<List<Ticket>> _tickets;
+
+                    public Job(Owner owner) => _tickets = {|#0:owner.GetTickets|};
+
+                    public readonly List<Ticket> Tickets() => _tickets();
+                }
+
+                sealed class C
+                {
+                    static readonly Func<List<Ticket>> s_field = {|#1:Owner.Shared|};
+                    static readonly Func<List<Ticket>>[] s_array = [{|#2:Owner.Shared|}];
+                    static readonly List<Func<List<Ticket>>> s_list = new() { {|#3:Owner.Shared|} };
+
+                    static void Take(Func<List<Ticket>> make) { }
+
+                    static Func<List<Ticket>> Returned() => {|#4:Owner.Shared|};
+
+                    static void Passed() => Take({|#5:Owner.Shared|});
+
+                    static Ticket Local(Owner owner)
+                    {
+                        Func<List<Ticket>> make = {|#6:owner.GetTickets|};
+                        return make()[0];
+                    }
+
+                    static Ticket Created() => new Func<List<Ticket>>({|#7:Owner.Shared|})()[0];
+
+                    static Func<Owner, List<Ticket>> Open() => {|#8:OwnerExtensions.Of|};
+
+                    static List<Ticket> Forwarding(Owner owner)
+                    {
+                        Func<List<Ticket>> make = () => {|#9:owner.GetTickets()|};
+                        return make();
+                    }
+
+                    // What the list vouches for, and a delegate that the library made.
+                    static Func<List<Ticket>> Vouched() => Owner.Create;
+
+                    static Func<IEnumerable<Ticket>> Drained(Owner owner) => owner.Drain;
+
+                    static Func<List<Ticket>> MadeByTheLibrary(Owner owner) => owner.GetFactory();
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, OwnerLibrary, analyzed: false, "Owners"));
+        test.TestState.AdditionalFiles.Add((Verify.ListFileName, """
+            M:Owners.Owner.Create;new
+            M:Owners.Owner.Drain;drains
+            """));
+
+        const string Tickets = "System.Collections.Generic.List<Owners.Ticket>";
+
+        test.ExpectedDiagnostics.AddRange([
+            Verify.DelegateHandsOutStoredContainer(0, "Owner.GetTickets()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(1, "Owner.Shared()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(2, "Owner.Shared()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(3, "Owner.Shared()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(4, "Owner.Shared()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(5, "Owner.Shared()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(6, "Owner.GetTickets()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(7, "Owner.Shared()", Tickets),
+            Verify.DelegateHandsOutStoredContainer(8, "OwnerExtensions.Of(Owner)", Tickets),
+            Verify.UnownedContainerReturned(9, "lambda expression", Tickets, HandedOut("Owner.GetTickets()", "M:Owners.Owner.GetTickets"), createdHere: false),
+        ]);
+
+        await test.RunAsync();
+    }
+
+    // An operator and a conversion of unchecked code are members like any other: what they hand out is stored, and the message says
+    // which entry vouches for them. A member that a line already names without 'new' is told to get the marker on that line, since a
+    // second line for it would have no effect.
+    [TestMethod]
+    public async Task LibraryBuiltWithoutTheAnalyzer_TheHintNamesTheEntryOfAnOperatorAndTheLineThatIsThere()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System.Collections.Generic;
+                using Owners;
+
+                sealed class C
+                {
+                    static Ticket Added(Pack pack) => {|#0:(pack + 1)[0]|};
+
+                    static Ticket Converted(Pack pack) => {|#1:((List<Ticket>)pack)[0]|};
+
+                    static Ticket Listed(Pack pack) => {|#2:pack.Plain()[0]|};
+
+                    static Ticket Vouched(Pack pack) => (pack - 1)[0];
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, OwnerLibrary, analyzed: false, "Owners"));
+        test.TestState.AdditionalFiles.Add((Verify.ListFileName, """
+            M:Owners.Pack.Plain
+            M:Owners.Pack.op_Subtraction(Owners.Pack,System.Int32);new
+            """));
+
+        test.ExpectedDiagnostics.AddRange([
+            Element(0, HandedOut("Pack.operator +(Pack, int)", "M:Owners.Pack.op_Addition(Owners.Pack,System.Int32)")),
+            Element(1, HandedOut("Pack.explicit operator List<Ticket>(Pack)", "M:Owners.Pack.op_Explicit(Owners.Pack)~System.Collections.Generic.List{Owners.Ticket}")),
+            Element(2, HandedOutByListedMember("Pack.Plain()", "M:Owners.Pack.Plain"), canBeMoved: false),
+        ]);
+
+        await test.RunAsync();
+
+        static DiagnosticResult Element(int location, string because, bool canBeMoved = true) =>
+            Verify.ReadFromStoredContainer(location, "'List<T>.this[int]'", "Owners.Ticket", because, canBeMoved);
+    }
+
+    // A method of checked code that has no body has nothing that the analyzer checks: what it hands out is code outside the
+    // compilation, as for a member of unchecked code. A container that it hands out is stored unless a list entry says 'new', where
+    // it is called by name, out of a member that returns it, and through a delegate. A partial method whose implementing part is
+    // there has that part's body.
+    [TestMethod]
+    public async Task MethodWithoutABody_HandsOutAStoredContainer()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System;
+                using System.Collections.Generic;
+                using System.Runtime.CompilerServices;
+                using System.Runtime.InteropServices;
+                using Owners;
+                using Singulink.CodeAnalysis;
+
+                static partial class Access
+                {
+                    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Plain")]
+                    public static extern List<Ticket> CallPlain(ref Pack pack);
+
+                    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Plain")]
+                    public static extern List<Ticket> CallVouched(ref Pack pack);
+
+                    [DllImport("native")]
+                    public static extern List<Ticket> Native();
+
+                    [MethodImpl(MethodImplOptions.InternalCall)]
+                    public static extern List<Ticket> Internal();
+
+                    public static partial List<Ticket> Implemented();
+
+                    public static partial List<Ticket> Implemented() => new();
+                }
+
+                [NonCopyable]
+                struct Accessing
+                {
+                    public Pack Pack;
+
+                    public readonly List<Ticket> Via() => {|#0:Access.CallPlain(ref Unsafe.AsRef(in Pack))|};
+                }
+
+                sealed class C
+                {
+                    static Ticket Direct(Pack pack) => {|#1:Access.CallPlain(ref pack)[0]|};
+
+                    static Ticket OutOfACopy(List<Accessing> list) => list[0].Via()[0];
+
+                    static Ticket Native() => {|#2:Access.Native()[0]|};
+
+                    static Ticket Internal() => {|#3:Access.Internal()[0]|};
+
+                    static List<Ticket> Returned() => {|#4:Access.Native()|};
+
+                    static Func<List<Ticket>> Made() => {|#5:Access.Native|};
+
+                    static Ticket Vouched(Pack pack) => Access.CallVouched(ref pack)[0];
+
+                    static Ticket Implemented() => Access.Implemented()[0];
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, OwnerLibrary, analyzed: false, "Owners"));
+        test.TestState.AdditionalFiles.Add((Verify.ListFileName, """
+            M:Access.CallVouched(Owners.Pack@);new
+            """));
+
+        const string Tickets = "System.Collections.Generic.List<Owners.Ticket>";
+
+        test.ExpectedDiagnostics.AddRange([
+            Verify.UnownedContainerReturned(0, "Accessing.Via()", Tickets, HandedOutWithoutBody("Access.CallPlain(ref Pack)", "M:Access.CallPlain(Owners.Pack@)"), createdHere: false),
+            Element(1, HandedOutWithoutBody("Access.CallPlain(ref Pack)", "M:Access.CallPlain(Owners.Pack@)")),
+            Element(2, HandedOutWithoutBody("Access.Native()", "M:Access.Native")),
+            Element(3, HandedOutWithoutBody("Access.Internal()", "M:Access.Internal")),
+            Verify.UnownedContainerReturned(4, "C.Returned()", Tickets, HandedOutWithoutBody("Access.Native()", "M:Access.Native"), createdHere: false),
+            Verify.DelegateHandsOutStoredContainer(5, "Access.Native()", Tickets),
+        ]);
+
+        await test.RunAsync();
+
+        static DiagnosticResult Element(int location, string because) =>
+            Verify.ReadFromStoredContainer(location, "'List<T>.this[int]'", "Owners.Ticket", because, canBeMoved: false);
+    }
+
+    // A method without a body in a referenced assembly that was built with the analyzer is judged as in source: one with
+    // [UnsafeAccessor], [MethodImpl(MethodImplOptions.InternalCall)] or [DllImport] hands out a stored container, where it is called
+    // by name, out of a member that returns it, and through a delegate. A list entry marked 'new' vouches for it, a method with a body
+    // is checked, and the 'Invoke' of a delegate type of the assembly hands out what the delegate does.
+    [TestMethod]
+    public async Task MethodWithoutABody_OfAReferencedAnalyzedAssemblyHandsOutAStoredContainer()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System;
+                using System.Collections.Generic;
+                using Accessors;
+
+                sealed class C
+                {
+                    static Ticket Accessed() => {|#0:Access.CallTickets(null)[0]|};
+
+                    static Ticket Internal() => {|#1:Access.Internal()[0]|};
+
+                    static Ticket Native() => {|#2:Access.Native()[0]|};
+
+                    static List<Ticket> Returned() => {|#3:Access.CallTickets(null)|};
+
+                    static List<Ticket> ReturnedInternal() => {|#4:Access.Internal()|};
+
+                    static Func<Holder, List<Ticket>> Made() => {|#5:Access.CallTickets|};
+
+                    static Func<List<Ticket>> MadeInternal() => {|#6:Access.Internal|};
+
+                    static Ticket Vouched() => Access.CallVouched(null)[0];
+
+                    static Ticket Created() => Access.Create()[0];
+
+                    static Ticket Invoked(Making making) => making()[0];
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, """
+            using System;
+            using System.Collections.Generic;
+            using System.Runtime.CompilerServices;
+            using System.Runtime.InteropServices;
+            using Singulink.CodeAnalysis;
+
+            namespace Accessors
+            {
+                [NonCopyable]
+                public struct Ticket : IDisposable
+                {
+                    public int Id;
+
+                    public void Dispose() { }
+                }
+
+                public sealed class Holder
+                {
+                    private static readonly List<Ticket> s_tickets = new();
+
+                    private static List<Ticket> Tickets() => s_tickets;
+                }
+
+                public delegate List<Ticket> Making();
+
+                public static class Access
+                {
+                    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "Tickets")]
+                    public static extern List<Ticket> CallTickets(Holder holder);
+
+                    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "Tickets")]
+                    public static extern List<Ticket> CallVouched(Holder holder);
+
+                    [MethodImpl(MethodImplOptions.InternalCall)]
+                    public static extern List<Ticket> Internal();
+
+                    [DllImport("native")]
+                    public static extern List<Ticket> Native();
+
+                    public static List<Ticket> Create() => new();
+                }
+            }
+            """, analyzed: true, "Accessors"));
+
+        test.TestState.AdditionalFiles.Add((Verify.ListFileName, """
+            M:Accessors.Access.CallVouched(Accessors.Holder);new
+            """));
+
+        const string Tickets = "System.Collections.Generic.List<Accessors.Ticket>";
+
+        test.ExpectedDiagnostics.AddRange([
+            Element(0, HandedOutWithoutBody("Access.CallTickets(Holder)", "M:Accessors.Access.CallTickets(Accessors.Holder)")),
+            Element(1, HandedOutWithoutBody("Access.Internal()", "M:Accessors.Access.Internal")),
+            Element(2, HandedOutWithoutBody("Access.Native()", "M:Accessors.Access.Native")),
+            Verify.UnownedContainerReturned(3, "C.Returned()", Tickets, HandedOutWithoutBody("Access.CallTickets(Holder)", "M:Accessors.Access.CallTickets(Accessors.Holder)"), createdHere: false),
+            Verify.UnownedContainerReturned(4, "C.ReturnedInternal()", Tickets, HandedOutWithoutBody("Access.Internal()", "M:Accessors.Access.Internal"), createdHere: false),
+            Verify.DelegateHandsOutStoredContainer(5, "Access.CallTickets(Holder)", Tickets),
+            Verify.DelegateHandsOutStoredContainer(6, "Access.Internal()", Tickets),
+        ]);
+
+        await test.RunAsync();
+
+        static DiagnosticResult Element(int location, string because) =>
+            Verify.ReadFromStoredContainer(location, "'List<T>.this[int]'", "Accessors.Ticket", because, canBeMoved: false);
+    }
+
+    // A delegate that is made from a member of unchecked code only to be removed from an event or from another delegate is never
+    // called, so no container comes out of it.
+    [TestMethod]
+    public async Task LibraryBuiltWithoutTheAnalyzer_ADelegateThatIsRemovedHandsOutNothing()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System;
+                using System.Collections.Generic;
+                using Owners;
+
+                sealed class C
+                {
+                    Func<List<Ticket>>? _makers;
+
+                    event Func<List<Ticket>>? Made;
+
+                    void Added(Owner owner) => Made += {|#0:owner.GetTickets|};
+
+                    void Removed(Owner owner)
+                    {
+                        Made -= owner.GetTickets;
+                        Made -= Owner.Shared;
+                        _makers -= owner.GetTickets;
+                        _makers = _makers - Owner.Shared;
+                    }
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, OwnerLibrary, analyzed: false, "Owners"));
+        test.ExpectedDiagnostics.Add(Verify.DelegateHandsOutStoredContainer(0, "Owner.GetTickets()", "System.Collections.Generic.List<Owners.Ticket>"));
+
+        await test.RunAsync();
+    }
+
     // A member that the compiler calls for an operation, with nothing written for it, is judged as the member written out: what it gets
     // and what it hands out.
     [TestMethod]
@@ -749,6 +1371,101 @@ public class UncheckedCodeTests
 
         if (!analyzed)
             test.ExpectedDiagnostics.Add(Verify.UncheckedMember(0, "Leases.Inspect(ref Lease)", "lease", "ThirdParty.Lease", "M:ThirdParty.Leases.Inspect(ThirdParty.Lease@)"));
+
+        await test.RunAsync();
+    }
+
+    // A temporary copy that is passed to an 'in' parameter of unchecked code is judged as the stored value passed by reference would
+    // be: the call gets SCA1024 until a 'borrows' entry vouches for the member, and that answers for the copy too. A value that carries
+    // a non-copyable type and comes out of the call keeps the copy reported, as for checked code, and so does one that comes out
+    // through an 'out' argument of such a member, which no checked body stands behind. A member of the non-copyable type
+    // itself is trusted with the value without an entry, but nothing says that it only reads it, so the copy stays reported there.
+    [TestMethod]
+    public async Task TemporaryCopyForAnInParameter_IsAnsweredForByTheReportOfTheCallOrByBorrows()
+    {
+        var test = new Verify.Test {
+            TestCode = """
+                using System.Collections.Generic;
+                using Vendor;
+
+                class C
+                {
+                    private Ticket _a;
+                    private Ticket _b;
+                    private readonly List<Ticket> _tickets = new();
+
+                    int M(bool flag, int i)
+                    {
+                        int id = {|#0:Tickets.Look(flag ? _a : _b)|};
+                        id += {|#1:Tickets.Look(_tickets[i])|};
+                        id += {|#2:Tickets.Look(in _a)|};
+
+                        id += Tickets.Peek(flag ? _a : _b) + Tickets.Peek(_tickets[i]) + Tickets.Peek(in _a);
+                        var made = Tickets.Make({|#3:_tickets[i]|});
+                        var also = Tickets.Make({|#8:flag ? {|#9:_a|} : {|#10:_b|}|});
+                        id += Tickets.Split({|#11:flag ? {|#12:_a|} : {|#13:_b|}|}, out var part) + Tickets.Split({|#14:_tickets[i]|}, out var other);
+
+                        id += Ticket.Compare({|#4:flag ? {|#5:_a|} : {|#6:_b|}|});
+                        id += Ticket.Compare({|#7:_tickets[i]|});
+                        return id + Ticket.Compare(in _a);
+                    }
+                }
+                """,
+        };
+
+        test.TestState.AdditionalReferences.Add(await Verify.CompileLibraryAsync(Verify.Test.NetReferenceAssemblies, """
+            using Singulink.CodeAnalysis;
+
+            namespace Vendor
+            {
+                [NonCopyable]
+                public struct Ticket
+                {
+                    public int Id;
+
+                    public static int Compare(in Ticket ticket) => ticket.Id;
+                }
+
+                public static class Tickets
+                {
+                    public static int Look(in Ticket ticket) => ticket.Id;
+
+                    public static int Peek(in Ticket ticket) => ticket.Id;
+
+                    public static Ticket Make(in Ticket ticket) => default;
+
+                    public static int Split(in Ticket ticket, out Ticket part)
+                    {
+                        part = default;
+                        return 0;
+                    }
+                }
+            }
+            """, analyzed: false, "Vendor"));
+
+        test.TestState.AdditionalFiles.Add((Verify.ListFileName, """
+            M:Vendor.Tickets.Peek(Vendor.Ticket@);borrows
+            M:Vendor.Tickets.Make(Vendor.Ticket@);borrows
+            M:Vendor.Tickets.Split(Vendor.Ticket@,Vendor.Ticket@);borrows
+            """));
+
+        test.ExpectedDiagnostics.AddRange([
+            Verify.UncheckedMember(0, "Tickets.Look(in Ticket)", "ticket", "Vendor.Ticket", "M:Vendor.Tickets.Look(Vendor.Ticket@)"),
+            Verify.UncheckedMember(1, "Tickets.Look(in Ticket)", "ticket", "Vendor.Ticket", "M:Vendor.Tickets.Look(Vendor.Ticket@)"),
+            Verify.UncheckedMember(2, "Tickets.Look(in Ticket)", "ticket", "Vendor.Ticket", "M:Vendor.Tickets.Look(Vendor.Ticket@)"),
+            Verify.ReadFromStoredContainer(3, "'List<T>.this[int]'", "Vendor.Ticket"),
+            Verify.CopyOfStoredValue(8, "'Tickets.Make(in Ticket)' receives", "Vendor.Ticket"),
+            Verify.UnsupportedUse(9, "Vendor.Ticket", "FieldReference"),
+            Verify.UnsupportedUse(10, "Vendor.Ticket", "FieldReference"),
+            Verify.CopyOfStoredValue(11, "'Tickets.Split(in Ticket, out Ticket)' receives", "Vendor.Ticket"),
+            Verify.UnsupportedUse(12, "Vendor.Ticket", "FieldReference"),
+            Verify.UnsupportedUse(13, "Vendor.Ticket", "FieldReference"),
+            Verify.ReadFromStoredContainer(14, "'List<T>.this[int]'", "Vendor.Ticket"),
+            Verify.CopyOfStoredValue(4, "'Ticket.Compare(in Ticket)' receives", "Vendor.Ticket"),
+            Verify.UnsupportedUse(5, "Vendor.Ticket", "FieldReference"),
+            Verify.UnsupportedUse(6, "Vendor.Ticket", "FieldReference"),
+            Verify.ReadFromStoredContainer(7, "'List<T>.this[int]'", "Vendor.Ticket"),
+        ]);
 
         await test.RunAsync();
     }

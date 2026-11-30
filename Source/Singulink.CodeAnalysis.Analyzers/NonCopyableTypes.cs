@@ -1432,18 +1432,94 @@ internal sealed class NonCopyableTypes(
     }
 
     /// <summary>
-    /// Gets a value indicating whether a member of an assembly that was not built with the analyzer hands out a container that it names
-    /// concretely, which is then stored: nothing checks that nothing else holds it. A list entry marked 'new' says that it does not. A
-    /// constructor makes a new object, a member of the non-copyable type itself is trusted, and a member whose declared type mentions a
-    /// type parameter goes by the rules of generic code.
+    /// Gets a value indicating whether a member whose body the analyzer does not check hands out a container that it names concretely,
+    /// which is then stored: nothing checks that nothing else holds it. That is a member of an assembly that was not built with the
+    /// analyzer, and one that has no body (see <see cref="HasCheckedBody"/>). A list entry marked 'new', or 'drains' for a sequence of
+    /// non-copyable values, says that it does not. A constructor makes a new object, and a member whose declared type mentions a type
+    /// parameter goes by the rules of generic code.
     /// </summary>
+    /// <remarks>
+    /// A member of the non-copyable type itself is judged like any other member here. It is trusted with the value that it is called
+    /// on, but a container that it hands out can be one that the value holds, as 'job.GetGuards()' hands out the list of guards that
+    /// the job still holds. A non-copyable value that it returns by value, the type itself included, is no container and stays new.
+    /// </remarks>
     public bool HandsOutUncheckedContainer(ISymbol member, ITypeSymbol? handedOut, ITypeSymbol? declared) =>
         member is not IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor } &&
         IsContainer(handedOut) &&
         declared is not null && !MentionsTypeParameter(declared) &&
-        !AnalyzedAssemblies.IsOfAnalyzedAssembly(member) &&
-        !IsMemberOfNonCopyableType(member) &&
-        list.GetMember(GetListDefinition(member))?.Marker is not SafeListMarker.New;
+        !HasCheckedBody(member) &&
+        !IsVouchedNewByEntry(member, handedOut);
+
+    /// <summary>
+    /// Gets a value indicating whether a container that a member hands out is new whatever the member was called on, for a reason
+    /// that the member gives by itself: a member of checked code with a body that the list does not cover is checked to return only a
+    /// container that it owns, and a list entry marked 'new', or 'drains' for a sequence of non-copyable values, vouches for a member
+    /// of any code. A member of unchecked code, or one without a body, gives no such reason without the entry, whatever counts as new
+    /// about its result otherwise.
+    /// </summary>
+    public bool HandsOutNewContainerByItself(ISymbol member, ITypeSymbol? handedOut) =>
+        !FollowsInputs(GetUse(member), handedOut) && (HasCheckedBody(member) || IsVouchedNewByEntry(member, handedOut));
+
+    /// <summary>
+    /// Gets a value indicating whether what a member returns comes from a body that the analyzer checks: the member is of an assembly
+    /// that was built with the analyzer and has a body. An 'extern' method has none, such as one with [DllImport], [UnsafeAccessor] or
+    /// [MethodImpl(MethodImplOptions.InternalCall)], and neither has a partial member whose implementing part is missing, as for
+    /// [LibraryImport] before its generator has run. What such a member returns comes from code that nothing checks. A partial member
+    /// whose implementing part is in the compilation, generated or not, has that part's body.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A method of a referenced assembly is 'extern' only for P/Invoke, so the method is also known by what the compiler writes into
+    /// the assembly for the others: the implementation flag of an internal call or of a method that the runtime implements, and the
+    /// [UnsafeAccessor] attribute. The same tests hold in the compilation, so that a member is judged alike from its source and from
+    /// an assembly.</para>
+    /// <para>
+    /// A member of a delegate type, its 'Invoke' among them, is no member with a body of its own: what it returns is judged where the
+    /// delegate is made.</para>
+    /// </remarks>
+    public static bool HasCheckedBody(ISymbol member) => AnalyzedAssemblies.IsOfAnalyzedAssembly(member) && member switch {
+        IMethodSymbol { ContainingType.TypeKind: TypeKind.Delegate } => true,
+        IMethodSymbol method => GetUnreduced(method).OriginalDefinition is var definition &&
+            !IsImplementedElsewhere(definition) &&
+            !(definition.IsPartialDefinition && definition.PartialImplementationPart is null),
+        IPropertySymbol property => property.OriginalDefinition is { IsExtern: false } definition &&
+            !(definition.IsPartialDefinition && definition.PartialImplementationPart is null) &&
+            !(definition.GetMethod is { } getter && IsImplementedElsewhere(getter)),
+        _ => true,
+    };
+
+    // Whether a method has its body outside the assembly: one that P/Invoke, the runtime or an unsafe accessor gives it.
+    private static bool IsImplementedElsewhere(IMethodSymbol method)
+    {
+        var flags = method.MethodImplementationFlags;
+
+        if (method.IsExtern ||
+            (flags & System.Reflection.MethodImplAttributes.InternalCall) != 0 ||
+            (flags & System.Reflection.MethodImplAttributes.CodeTypeMask) == System.Reflection.MethodImplAttributes.Runtime)
+        {
+            return true;
+        }
+
+        if (!method.IsStatic)
+            return false;
+
+        foreach (var attribute in method.GetAttributes())
+        {
+            if (attribute.AttributeClass is { Name: "UnsafeAccessorAttribute" } attributeClass && IsInNamespace(attributeClass, "System.Runtime.CompilerServices"))
+                return true;
+        }
+
+        return false;
+    }
+
+    // A list entry that says that the member hands out a new container: 'new', or 'drains' for a sequence that takes each element
+    // out of its source. The elements of a sequence of containers are references that whoever wrote them may still hold, so 'drains'
+    // says nothing of such a sequence.
+    private bool IsVouchedNewByEntry(ISymbol member, ITypeSymbol? handedOut) => list.GetMember(GetListDefinition(member))?.Marker switch {
+        SafeListMarker.New => true,
+        SafeListMarker.Drains => SafeMemberList.IsSequence(handedOut, out var elementType) && IsNonCopyableType(elementType),
+        _ => false,
+    };
 
     /// <summary>
     /// Gets a value indicating whether a type is a class of code that the list does not vouch for which derives from a container that

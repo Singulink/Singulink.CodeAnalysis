@@ -49,7 +49,7 @@ public sealed partial class DoNotCopyValueAnalyzer
                 // the method created".
                 string because = GetNotOwnHint(returnedValue);
 
-                string advice = because.Length > 0 && SkipWrappingConversions(returnedValue) is ILocalReferenceOperation { Local: var local } && HoldsOnlyItsOwn(local)
+                string advice = because.Length > 0 && GetLocalOfValue(SkipWrappingConversions(returnedValue)) is { } local && HoldsOnlyItsOwn(local)
                     ? "Hand the container to nothing that keeps it before it is returned"
                     : "Return a container that the method created";
 
@@ -147,6 +147,10 @@ public sealed partial class DoNotCopyValueAnalyzer
                 case var choice when GetBranches(choice) is { } branches:
                     return branches.All(branch => IsContainerOfItsOwn(branch, given));
 
+                // The value of an assignment of a local is what the local holds after it, as in 'return list = Make();'.
+                case var assignment when GetAssignedContainerLocal(assignment) is { } assigned:
+                    return IsLocalOfItsOwn(assigned, given);
+
                 case ILocalReferenceOperation localReference:
                     return IsLocalOfItsOwn(localReference.Local, given);
 
@@ -172,16 +176,16 @@ public sealed partial class DoNotCopyValueAnalyzer
 
             // A local that the method leaves in a [MovedFrom] parameter is the caller's from then on: it is no longer the method's own to
             // return or to move, and it can be left there only once.
-            if (use.GivenTo is { } givenTo && (!given || givenTo.Count > 1 || use.Yields is not null || IsInLoopOutside(givenTo[0], use.Declarator)))
+            if (use.GivenTo is not null && (!given || use.Yields is not null || IsGivenAgain(use)))
                 return false;
 
             // What the local was passed to as a [MovedFrom] argument must have left a container in it that the method owns.
             if (use.MovedBy is { } movedBy && !movedBy.All(moving => ReferenceEquals(moving, movedAt) || LeavesOwnedContainer(moving)))
                 return false;
 
-            // An iterator goes on after it has yielded: a local that it yields at two places, or in a loop that the local is declared outside
-            // of, is handed out more than once.
-            if (use.Yields is { } yields && (yields.Count > 1 || IsInLoopOutside(yields[0], use.Declarator)))
+            // An iterator goes on after it has yielded: a local that it can yield again before it is assigned anew is handed out more
+            // than once.
+            if (use.Yields is not null && IsYieldedAgain(use))
                 return false;
 
             if (use.IsOwned is { } known)
@@ -201,6 +205,131 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// </summary>
         private bool HoldsOnlyItsOwn(ILocalSymbol local) =>
             GetContainerLocals().TryGetValue(local, out var use) && use.IsDeclared && (use.Values is null || use.Values.All(value => IsContainerOfItsOwn(value)));
+
+        /// <summary>
+        /// Gets a value indicating whether an iterator can yield a local again after it has yielded it, before the local is assigned
+        /// anew: a path from a 'yield return' of the local reaches a reference to it that a 'yield return' hands out, the same one
+        /// around a loop of any kind or another one. The paths decide: see <see cref="MemberFlow.FindHandOffBefore"/>. Where they do
+        /// not, the local counts as yielded again.
+        /// </summary>
+        /// <remarks>
+        /// A 'yield return' of an assignment of the local, as in 'yield return list = Make();', hands out a container that the
+        /// assignment has just put into the local, which no earlier 'yield return' can have handed out.
+        /// </remarks>
+        private bool IsYieldedAgain(LocalUse use)
+        {
+            if (use.IsYieldedAgain is { } known)
+                return known;
+
+            var yields = use.Yields!;
+            bool isAgain = false;
+
+            foreach (var handedOut in use.HandedOut ?? [])
+            {
+                if (handedOut is not ILocalReferenceOperation reference || !yields.Any(yield => yield.Syntax.Span.Contains(reference.Syntax.Span)))
+                    continue;
+
+                if (FindHandOffBefore(reference, out bool isDecided) is { Kind: OperationKind.YieldReturn })
+                {
+                    isAgain = true;
+                    break;
+                }
+
+                if (!isDecided)
+                {
+                    isAgain = true;
+                    break;
+                }
+            }
+
+            use.IsYieldedAgain = isAgain;
+            return isAgain;
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether a function can leave a local in a [MovedFrom] parameter again after it has left it there,
+        /// before the local is assigned anew. The paths decide: see <see cref="MemberFlow.IsGivenAgain"/>. Where they do not, the local
+        /// counts as left there again.
+        /// </summary>
+        private bool IsGivenAgain(LocalUse use)
+        {
+            if (use.IsGivenAgain is { } known)
+                return known;
+
+            var givenTo = use.GivenTo!;
+            bool isAgain = Flow.IsGivenAgain(givenTo[0], use.Local, givenTo, use.Given!, out bool isDecided) || !isDecided;
+
+            use.IsGivenAgain = isAgain;
+            return isAgain;
+        }
+
+        /// <summary>
+        /// Gets the local that holds a container which an operation assigns with '=' or '??=', or null for any other operation. The value
+        /// of such an assignment is the container that the local holds after it.
+        /// </summary>
+        private ILocalSymbol? GetAssignedContainerLocal(IOperation operation) => operation switch {
+            ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation { Local: var local } } when types.IsContainer(local.Type) => local,
+            ICoalesceAssignmentOperation { Target: ILocalReferenceOperation { Local: var local } } when types.IsContainer(local.Type) => local,
+            _ => null,
+        };
+
+        /// <summary>
+        /// Gets the local whose container a value is: a reference to the local, or an assignment of it with '=' or '??='. Null for
+        /// anything else.
+        /// </summary>
+        private ILocalSymbol? GetLocalOfValue(IOperation value) => value is ILocalReferenceOperation { Local: var local } ? local : GetAssignedContainerLocal(value);
+
+        /// <summary>
+        /// Gets an assignment of a local, with '=' or '??=', that a reference to the local is the target of, where the code uses the value
+        /// of the assignment, as in 'Sink.Add(list = Make());'. Null for any other reference, and for an assignment that is a statement.
+        /// </summary>
+        private static IOperation? FindAssignmentWhoseValueIsUsed(ILocalReferenceOperation reference)
+        {
+            IOperation current = SkipParenthesesUpward(reference);
+
+            if (current.Parent is not (ISimpleAssignmentOperation { IsRef: false } or ICoalesceAssignmentOperation) ||
+                current.Parent is not IAssignmentOperation assignment ||
+                !ReferenceEquals(assignment.Target, current))
+            {
+                return null;
+            }
+
+            return SkipParenthesesUpward(assignment).Parent is IExpressionStatementOperation ? null : assignment;
+        }
+
+        /// <summary>
+        /// Gets the place where the method has handed a local that holds a container out by the time that a reference to it runs,
+        /// while the local still holds what it handed out, or null if it has not: a 'return' or a 'yield return' of the local that
+        /// has evaluated the reference which it hands out. What it evaluates after that reference, as in 'return (list, list[0]);', runs
+        /// with the container in what is handed out, a 'finally' runs after the 'return' has handed the container to the caller, and an
+        /// iterator goes on with what it has yielded in the hands of its consumer. There the local is not the method's own: the caller or
+        /// the consumer holds the container as well. The paths decide: see <see cref="MemberFlow.FindHandOffBefore"/>.
+        /// </summary>
+        /// <remarks>
+        /// Only a 'finally' runs code of the method between a 'return' and the caller: the clauses that the compiler adds for a
+        /// 'using', a 'foreach' or a 'lock' run nothing that the code writes, and a 'lock' on the local itself ends it being the
+        /// method's own anyway. A 'finally' that the code can also reach without the 'return' counts on the path of the 'return'.
+        /// </remarks>
+        /// <param name="reference">The reference to the local.</param>
+        /// <param name="isDecided">False where the paths do not decide, as for a function that has no graph.</param>
+        private IOperation? FindHandOffBefore(ILocalReferenceOperation reference, out bool isDecided)
+        {
+            isDecided = true;
+
+            if (!GetContainerLocals().TryGetValue(reference.Local, out var use) || (use.Yields is null && use.Returns is null))
+                return null;
+
+            return Flow.FindHandOffBefore(reference, reference.Local, use.Yields, use.Returns, use.HandedOut, out isDecided);
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether a local that holds a container is handed out by the time that a reference to it runs, for
+        /// whether the reference can be its last use. Where the paths do not decide, a local that an iterator yields counts as handed
+        /// out wherever it is used, and a local that is only returned does not.
+        /// </summary>
+        private bool IsHandedOutBefore(ILocalReferenceOperation reference) =>
+            FindHandOffBefore(reference, out bool isDecided) is not null ||
+            (!isDecided && GetContainerLocals().TryGetValue(reference.Local, out var use) && use.Yields is not null);
 
         private Dictionary<ILocalSymbol, LocalUse> GetContainerLocals()
         {
@@ -244,7 +373,7 @@ public sealed partial class DoNotCopyValueAnalyzer
             LocalUse GetUse(ILocalSymbol local)
             {
                 if (!locals.TryGetValue(local, out var use))
-                    locals[local] = use = new LocalUse();
+                    locals[local] = use = new LocalUse(local);
 
                 return use;
             }
@@ -252,31 +381,90 @@ public sealed partial class DoNotCopyValueAnalyzer
 
         private void NoteContainerLocalReference(ILocalReferenceOperation reference, LocalUse use)
         {
-            // A variable that a lambda or a local function captures is a field in fact.
-            if (IsCapturedAt(reference, reference.Local))
-            {
-                Share(use, "a lambda or a local function uses it", reference);
-                return;
-            }
+            NoteContainerLocalUseWithLength(reference, use);
 
-            // The deconstruction of a tuple literal assigns each element to its variable, as a declaration or an assignment does.
-            if (FindDeconstructedElement(reference) is { } element)
+            // The value of an assignment of the local is the container that the local holds from then on. Where the code uses it, as in
+            // 'Sink.Add(list = Make());', it is a use of the local at that place, after the assignment, as in 'list = Make(); Sink.Add(list);'.
+            if (FindAssignmentWhoseValueIsUsed(reference) is { } assignment)
+                NoteContainerLocalUseWithLength(assignment, use);
+        }
+
+        /// <summary>
+        /// Notes what a use of a local that holds a container does with it, with the length that an index from the end reads.
+        /// </summary>
+        /// <param name="at">The reference to the local, or an assignment of it whose value the code uses.</param>
+        /// <param name="use">What the code does with the local.</param>
+        private void NoteContainerLocalUseWithLength(IOperation at, LocalUse use)
+        {
+            // An index from the end or a range that needs the length reads it after the indexer or the Slice, as the argument of
+            // 'list[list.Count - 1]' and 'list.Slice(1, list.Count - 1)' does: a use of its own, judged after the use by the indexer
+            // or the Slice, as where the two are written out. A length of an extension block is a member of other code that the local
+            // is passed to, as where it is read by name.
+            IOperation current = SkipParenthesesUpward(at);
+
+            var length = current.Parent is IImplicitIndexerReferenceOperation { LengthSymbol: { ContainingType.IsExtension: true } bound } implicitIndexer &&
+                ReferenceEquals(current, implicitIndexer.Instance) &&
+                CarriedSymbols.NeedsLength(implicitIndexer.Argument)
+                    ? bound
+                    : null;
+
+            NoteContainerLocalUse(at, use, length);
+
+            if (length is not null)
             {
-                if (reference.IsDeclaration)
+                string because = GetReceiverParameter(length) is { } receiving && KeepsAsBoundMember(length, receiving, at)
+                    ? DescribePassing(receiving, null, length)
+                    : $"'{Display(length)}' can hand out a view of it or take in what something else holds";
+
+                Share(use, because, at);
+            }
+        }
+
+        /// <summary>
+        /// Notes what a use of a local that holds a container does with it, for whether the local is the method's own.
+        /// </summary>
+        /// <param name="at">The reference to the local, or an assignment of it whose value the code uses, which is judged as a
+        /// reference to the local at that place.</param>
+        /// <param name="use">What the code does with the local.</param>
+        /// <param name="judgedApart">A member that the use binds and that is judged apart: the length of an index from the end.</param>
+        private void NoteContainerLocalUse(IOperation at, LocalUse use, ISymbol? judgedApart = null)
+        {
+            var local = use.Local;
+
+            if (at is ILocalReferenceOperation reference)
+            {
+                // A variable that a lambda or a local function captures is a field in fact.
+                if (IsCapturedAt(reference, local))
                 {
-                    use.IsDeclared = true;
-                    use.Declarator = reference;
+                    Share(use, "a lambda or a local function uses it", reference);
+                    return;
                 }
 
-                (use.Values ??= []).Add(element);
-                return;
-            }
+                // The deconstruction of a tuple literal assigns each element to its variable, as a declaration or an assignment does.
+                // Its value is a tuple that holds what each variable holds after it, and where the code uses that, the tuple can take
+                // the container anywhere.
+                if (FindDeconstructedElement(reference) is { } element)
+                {
+                    if (reference.IsDeclaration)
+                    {
+                        use.IsDeclared = true;
+                        use.Declarator = reference;
+                    }
 
-            // Any other variable that an 'out' argument or a deconstruction declares is given what something else hands out.
-            if (reference.IsDeclaration)
-            {
-                Share(use, "it is given what something else hands out", reference);
-                return;
+                    (use.Values ??= []).Add(element);
+
+                    if (IsValueOfDeconstructionUsed(reference))
+                        Share(use, "the value of a deconstruction that assigns it is used", reference);
+
+                    return;
+                }
+
+                // Any other variable that an 'out' argument or a deconstruction declares is given what something else hands out.
+                if (reference.IsDeclaration)
+                {
+                    Share(use, "it is given what something else hands out", reference);
+                    return;
+                }
             }
 
             // What is made of the local that is its container under another name, a view that is no ref struct or the container as
@@ -284,29 +472,29 @@ public sealed partial class DoNotCopyValueAnalyzer
             // At the last use of the local nothing is left to end: what is made takes the place of the local, and is as new as
             // the local is, as in 'var waiting = task.WaitAsync(timeout); return await waiting;'. A move is judged by itself, with
             // what it hands back: see LeavesOwnedContainer.
-            if (DescribeWhatIsMade(reference, reference.Local.Type, out var made) is MadeOfContainer.UnderAnotherName &&
+            if (DescribeWhatIsMade(at, local.Type, out var made) is MadeOfContainer.UnderAnotherName &&
                 !IsUsedWhereItIsMade(made!) &&
-                !(SkipParenthesesUpward(reference).Parent is IArgumentOperation { Parameter: { } moving } && NonCopyableTypes.IsMovedFrom(moving.OriginalDefinition)) &&
-                !(_flow ??= new(context, types)).IsLastUse(reference, reference.Local))
+                !(SkipParenthesesUpward(at).Parent is IArgumentOperation { Parameter: { } moving } && NonCopyableTypes.IsMovedFrom(moving.OriginalDefinition)) &&
+                !(_flow ??= new(context, types)).IsLastUse(at, local))
             {
-                Share(use, DescribeUse(reference), reference);
+                Share(use, DescribeUse(at), at);
                 return;
             }
 
             // A member that the use binds with nothing written for it, and that takes the local as a parameter, is other code that
             // the local is passed to: an extension 'GetAwaiter', an extension property in a pattern, the constructor of a handler
             // that the call passes its argument on to. Where that keeps, something else holds the container.
-            if (FindBoundMemberThatKeeps(reference) is var (keeping, taking))
+            if (FindBoundMemberThatKeeps(at, judgedApart) is var (keeping, taking))
             {
-                Share(use, DescribePassing(taking, null, keeping), reference);
+                Share(use, DescribePassing(taking, null, keeping), at);
                 return;
             }
 
             // A local that holds containers inside a container is held to the list of what is allowed.
-            if (use.HoldsContainers ??= types.HoldsContainers(reference.Local.Type))
+            if (use.HoldsContainers ??= types.HoldsContainers(local.Type))
             {
-                if (!IsQuietUseOfLocalThatHoldsContainers(reference, use))
-                    Share(use, DescribeUse(reference), reference);
+                if (!IsQuietUseOfLocalThatHoldsContainers(at, use))
+                    Share(use, DescribeUse(at), at);
 
                 return;
             }
@@ -315,17 +503,17 @@ public sealed partial class DoNotCopyValueAnalyzer
             // marked collection that keeps the list, a helper that hands its argument back, a 'params' parameter, a view of the
             // local that is stored. A few more uses are allowed here, since nothing stored can be put into such a container by code
             // that is checked. The last use of the local allows less: see IsLocalOfItsOwnByStrictTest.
-            IOperation current = SkipParenthesesUpward(reference);
+            IOperation current = SkipParenthesesUpward(at);
 
             // The compiler's own awaiter reads the result out by value, and keeps nothing.
             if (current.Parent is IAwaitOperation awaited && IsQuietResult(awaited.Type))
                 return;
 
-            if (IsViewUsedOnTheSpot(current, reference.Local.Type) || IsQuietUseOfLocalThatHoldsContainers(reference, use))
+            if (IsViewUsedOnTheSpot(current, local.Type) || IsQuietUseOfLocalThatHoldsContainers(at, use))
                 return;
 
             // Pinning it with 'fixed' passes it to nothing, as using an element of it in place does.
-            if (IsOnlyUsedByWhatItIsPassedTo(current, reference.Local.Type) ||
+            if (IsOnlyUsedByWhatItIsPassedTo(current, local.Type) ||
                 IsElementUsedInPlace(current) ||
                 IsFieldOfLocalUsed(current) ||
                 IsViewMadeAndUsedOnTheSpot(current) ||
@@ -335,7 +523,7 @@ public sealed partial class DoNotCopyValueAnalyzer
             }
             else
             {
-                Share(use, DescribeUse(reference), reference);
+                Share(use, DescribeUse(at), at);
             }
         }
 
@@ -381,6 +569,12 @@ public sealed partial class DoNotCopyValueAnalyzer
                     $"'{Display(invocation.TargetMethod)}' can keep it, hand out a view of it or take in what something else holds",
                 IPropertyReferenceOperation property when ReferenceEquals(property.Instance, current) =>
                     $"'{Display(property.Property)}' can hand out a view of it or take in what something else holds",
+
+                // An index from the end or a range is named like the indexer or the Slice that it calls.
+                IImplicitIndexerReferenceOperation { IndexerSymbol: IMethodSymbol slice } implicitIndexer when ReferenceEquals(implicitIndexer.Instance, current) =>
+                    $"'{Display(slice)}' can keep it, hand out a view of it or take in what something else holds",
+                IImplicitIndexerReferenceOperation { IndexerSymbol: var indexer } implicitIndexer when ReferenceEquals(implicitIndexer.Instance, current) =>
+                    $"'{Display(indexer)}' can hand out a view of it or take in what something else holds",
                 IAssignmentOperation or IVariableInitializerOperation or IFieldInitializerOperation or IPropertyInitializerOperation or
                     IArrayInitializerOperation or ICollectionExpressionOperation => "it is assigned to something else",
                 _ => "it is used in a way that can keep it or a view of it",
@@ -442,10 +636,15 @@ public sealed partial class DoNotCopyValueAnalyzer
             if (source is not null && types.IsUncheckedDerivedContainer(source.Type))
                 return GetUncheckedDerivedContainerHint(source.Type);
 
+            // An operator and a conversion are calls of their methods, and an index from the end or a range one of the indexer or the Slice.
             ISymbol? member = source switch {
                 IInvocationOperation invocation => invocation.TargetMethod,
                 IPropertyReferenceOperation property => property.Property,
                 IAwaitOperation { Syntax: AwaitExpressionSyntax awaitSyntax } awaited => awaited.SemanticModel?.GetAwaitExpressionInfo(awaitSyntax).GetResultMethod,
+                IBinaryOperation { OperatorMethod: { } binaryOperator } => binaryOperator,
+                IUnaryOperation { OperatorMethod: { } unaryOperator } => unaryOperator,
+                IConversionOperation { OperatorMethod: { } conversionOperator } => conversionOperator,
+                IImplicitIndexerReferenceOperation { IndexerSymbol: var indexer } => indexer,
                 _ => null,
             };
 
@@ -456,9 +655,11 @@ public sealed partial class DoNotCopyValueAnalyzer
         }
 
         /// <summary>
-        /// Gets what a message adds about a container that a member of an assembly that was not built with the analyzer hands out, which
-        /// counts as stored: a list entry marked 'new' says otherwise, except for an object of a class of such an assembly that derives
-        /// from a container, for which no entry helps.
+        /// Gets what a message adds about a container that a member whose body the analyzer does not check hands out, which counts as
+        /// stored: a list entry marked 'new' says otherwise, except for an object of a class of an assembly that was not built with the
+        /// analyzer that derives from a container, for which no entry helps. Where a line of a symbol list file already names the
+        /// member without a marker that vouches for it, a second line has no effect, since the one that claims less applies: the hint
+        /// says to give that line the marker. A line of the framework symbol list cannot be loosened, so the hint offers nothing there.
         /// </summary>
         private string GetUncheckedSourceHint(ISymbol member, ITypeSymbol? handedOut)
         {
@@ -466,9 +667,20 @@ public sealed partial class DoNotCopyValueAnalyzer
                 return GetUncheckedDerivedContainerHint(handedOut);
 
             var definition = NonCopyableTypes.GetListDefinition(member);
-            return $": '{Display(definition)}' is a member of an assembly that was not built with the analyzer, so the container that it " +
-                $"hands out counts as held by something else; if it hands out a container that nothing else holds, add " +
-                $"'{GetListId(definition)};new' to a NonCopyableSymbols.txt file";
+            string id = GetListId(definition);
+
+            string why = AnalyzedAssemblies.IsOfAnalyzedAssembly(definition)
+                ? $": '{Display(definition)}' has no body that the analyzer checks, so the container that it hands out counts as held by something else"
+                : $": '{Display(definition)}' is a member of an assembly that was not built with the analyzer, so the container that it hands out " +
+                    "counts as held by something else";
+
+            if (!types.IsListed(id))
+                return why + $"; if it hands out a container that nothing else holds, add '{id};new' to a NonCopyableSymbols.txt file";
+
+            return SafeMemberList.IsBuiltIn(id)
+                ? why + ", and the framework symbol list names it with no marker that says otherwise"
+                : why + $"; if it hands out a container that nothing else holds, change its line in the symbol list file to '{id};new', " +
+                    "since a second line for it has no effect";
         }
 
         private static string GetUncheckedDerivedContainerHint(ITypeSymbol type) =>
@@ -484,12 +696,36 @@ public sealed partial class DoNotCopyValueAnalyzer
             while (source is IParenthesizedOperation or IConversionOperation { OperatorMethod: null })
                 source = source is IConversionOperation conversion ? conversion.Operand : ((IParenthesizedOperation)source).Operand;
 
-            local = (source as ILocalReferenceOperation)?.Local;
+            local = source is null ? null : GetLocalOfValue(source);
 
             if (local is null || !GetContainerLocals().TryGetValue(local, out var use) || use.SharedBecause is not { } because)
                 return null;
 
             return use.SharedAt is { } at ? $"on line {at.GetLocation().GetMappedLineSpan().StartLinePosition.Line + 1} {because}" : because;
+        }
+
+        /// <summary>
+        /// Gets what a message adds about a local that holds a container which the method has handed out by the time that it is moved:
+        /// where it did, in words that go after the name of the local. Empty for anything else.
+        /// </summary>
+        private string DescribeHandOffBefore(IOperation value)
+        {
+            if (SkipParentheses(value) is not ILocalReferenceOperation reference || FindHandOffBefore(reference, out _) is not { } handOff)
+                return string.Empty;
+
+            int line = handOff.Syntax.GetLocation().GetMappedLineSpan().StartLinePosition.Line + 1;
+
+            // A use in what is handed out runs after the reference that is handed out, as the move in 'return (list, Move(ref list));' does.
+            if (handOff.Syntax.Span.Contains(reference.Syntax.Span))
+            {
+                return handOff.Kind is OperationKind.YieldReturn
+                    ? $", because the 'yield return' on line {line} has put it into what it yields before this runs"
+                    : $", because the 'return' on line {line} has put it into what it returns before this runs";
+            }
+
+            return handOff.Kind is OperationKind.YieldReturn
+                ? $", because the iterator yields it on line {line} and goes on with it in the hands of its consumer"
+                : $", because the 'return' on line {line} hands it to the caller before the 'finally' runs";
         }
 
         /// <summary>
@@ -580,6 +816,12 @@ public sealed partial class DoNotCopyValueAnalyzer
                 case IInvocationOperation { TargetMethod: { ContainingType: { IsExtension: true, ExtensionParameter: { } receiver } } called } onReceiver
                     when ReferenceEquals(current, onReceiver.Instance):
                     (parameter, method, result) = (receiver, called, onReceiver.Type);
+                    break;
+
+                // A range that calls a Slice of an extension block, as that Slice called by name.
+                case IImplicitIndexerReferenceOperation { IndexerSymbol: IMethodSymbol { ContainingType: { IsExtension: true, ExtensionParameter: { } receiver } } called } implicitIndexer
+                    when ReferenceEquals(current, implicitIndexer.Instance):
+                    (parameter, method, result) = (receiver, called, implicitIndexer.Type);
                     break;
 
                 default:
@@ -673,6 +915,22 @@ public sealed partial class DoNotCopyValueAnalyzer
         }
 
         /// <summary>
+        /// Gets a value indicating whether a reference to a local is a target of a deconstruction whose value the code uses, as in
+        /// 'var pair = ((list, n) = (Make(), 1));'. A deconstruction that is a statement of its own is no such use.
+        /// </summary>
+        private static bool IsValueOfDeconstructionUsed(ILocalReferenceOperation reference)
+        {
+            IOperation current = reference;
+
+            while (current.Parent is IParenthesizedOperation or IDeclarationExpressionOperation or ITupleOperation)
+                current = current.Parent;
+
+            return current.Parent is IDeconstructionAssignmentOperation deconstruction &&
+                ReferenceEquals(deconstruction.Target, current) &&
+                SkipParenthesesUpward(deconstruction).Parent is not IExpressionStatementOperation;
+        }
+
+        /// <summary>
         /// Gets the element of a tuple literal that a deconstruction assigns to a local: in 'var (a, b) = (First(), Second());' that is
         /// 'First()' for 'a'. Null if the local is not a target of a deconstruction of a tuple literal.
         /// </summary>
@@ -725,9 +983,11 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// A quiet use, here and in the names of the functions below, is one that is on the list of what is allowed: it leaves the
         /// local the method's own.
         /// </remarks>
-        private bool IsQuietUseOfLocalThatHoldsContainers(ILocalReferenceOperation reference, LocalUse use)
+        /// <param name="at">The reference to the local, or an assignment of it whose value the code uses.</param>
+        /// <param name="use">What the code does with the local.</param>
+        private bool IsQuietUseOfLocalThatHoldsContainers(IOperation at, LocalUse use)
         {
-            IOperation current = SkipParenthesesUpward(reference);
+            IOperation current = SkipParenthesesUpward(at);
 
             switch (current.Parent)
             {
@@ -745,14 +1005,14 @@ public sealed partial class DoNotCopyValueAnalyzer
 
                 // A member that is called with '?.' is a use of the same kind as the call that it stands for.
                 case IConditionalAccessOperation access when ReferenceEquals(current, access.Operation):
-                    return FindConditionalAccessInstance(access) is { } accessInstance && IsQuietMemberUse(accessInstance, reference.Local.Type) is true;
+                    return FindConditionalAccessInstance(access) is { } accessInstance && IsQuietMemberUse(accessInstance, use.Local.Type) is true;
 
                 // And so is a pattern that reads members which are not containers.
                 case IIsPatternOperation isPattern when ReferenceEquals(current, isPattern.Value):
                     return IsQuietPattern(isPattern.Pattern);
             }
 
-            if (IsQuietMemberUse(current, reference.Local.Type) is { } isQuietMemberUse)
+            if (IsQuietMemberUse(current, use.Local.Type) is { } isQuietMemberUse)
                 return isQuietMemberUse;
 
             // Up to a return or a 'foreach', through what only passes the local on.
@@ -763,14 +1023,18 @@ public sealed partial class DoNotCopyValueAnalyzer
             {
                 case IReturnOperation { Kind: OperationKind.YieldReturn } yield:
                     (use.Yields ??= []).Add(yield);
+                    (use.HandedOut ??= []).Add(at);
                     return true;
 
-                case IReturnOperation:
+                case IReturnOperation returned:
+                    (use.Returns ??= []).Add(returned);
+                    (use.HandedOut ??= []).Add(at);
                     return true;
 
                 // Left in a [MovedFrom] parameter of the method, which hands it to the caller.
                 case ISimpleAssignmentOperation { IsRef: false } giving when ReferenceEquals(current, giving.Value) && IsMovedFromContainerParameter(giving.Target):
                     (use.GivenTo ??= []).Add(giving);
+                    (use.Given ??= []).Add(at);
                     return true;
 
                 // A comparison with null, which converts both sides to object.
@@ -796,7 +1060,8 @@ public sealed partial class DoNotCopyValueAnalyzer
 
         /// <summary>
         /// Judges a member that is used on a local which holds containers inside a container: a method that is called on it, a property
-        /// or an indexer of it, or an element of it. Null if the operation is not the receiver of one of those.
+        /// or an indexer of it, an index from the end or a range of it, or an element of it. Null if the operation is not the receiver of
+        /// one of those.
         /// </summary>
         private bool? IsQuietMemberUse(IOperation receiver, ITypeSymbol holder)
         {
@@ -826,6 +1091,21 @@ public sealed partial class DoNotCopyValueAnalyzer
                         return assignedToElement is not null && AreCarriedValuesNew(assignedToElement);
 
                     return !types.HoldsContainers(element.Type) && IsOnlyRead(element);
+
+                // An index from the end or a range calls an indexer or Slice on the local, judged as where it is called by name, and
+                // a length, which is judged as a use of its own: see NoteContainerLocalReference. Its index is an int, which brings
+                // nothing in.
+                case IImplicitIndexerReferenceOperation implicitIndexer when ReferenceEquals(receiver, implicitIndexer.Instance):
+                    if (implicitIndexer.IndexerSymbol.ContainingType is { IsExtension: true })
+                        return false;
+
+                    return implicitIndexer.IndexerSymbol switch {
+                        IPropertySymbol indexer when IsAssignmentTarget(implicitIndexer, out var assignedToIndexer) =>
+                            assignedToIndexer is not null && types.IsElementTypeOf(indexer.Type, holder) && AreCarriedValuesNew(assignedToIndexer),
+                        IPropertySymbol indexer => ReturnsByValue(indexer) && IsQuietResult(implicitIndexer.Type),
+                        IMethodSymbol slice => !slice.ReturnsByRef && !slice.ReturnsByRefReadonly && IsQuietResult(implicitIndexer.Type),
+                        _ => false,
+                    };
 
                 default:
                     return null;
@@ -939,36 +1219,18 @@ public sealed partial class DoNotCopyValueAnalyzer
                 _ => false,
             };
         }
-
-        /// <summary>
-        /// Gets a value indicating whether an operation is in a loop that a declaration is not in, so that it can run more than once for one
-        /// run of the declaration.
-        /// </summary>
-        private static bool IsInLoopOutside(IOperation operation, IOperation? declaration)
-        {
-            for (var current = operation.Parent; current is not null and not (IAnonymousFunctionOperation or ILocalFunctionOperation); current = current.Parent)
-            {
-                if (current is not ILoopOperation loop)
-                    continue;
-
-                bool declaredInLoop = false;
-
-                for (var parent = declaration?.Parent; parent is not null && !declaredInLoop; parent = parent.Parent)
-                    declaredInLoop = ReferenceEquals(parent, loop);
-
-                if (!declaredInLoop)
-                    return true;
-            }
-
-            return false;
-        }
     }
 
     /// <summary>
     /// What the code of a member does with a local that holds a container.
     /// </summary>
-    private sealed class LocalUse
+    private sealed class LocalUse(ILocalSymbol local)
     {
+        /// <summary>
+        /// Gets the local.
+        /// </summary>
+        public ILocalSymbol Local { get; } = local;
+
         /// <summary>
         /// Gets or sets a value indicating whether a declaration statement declares the local, which is the only kind of local that the code
         /// can have filled itself.
@@ -1021,6 +1283,23 @@ public sealed partial class DoNotCopyValueAnalyzer
         public List<IOperation>? GivenTo { get; set; }
 
         /// <summary>
+        /// Gets or sets the references to the local, or the assignments of it, whose value the assignments in <see cref="GivenTo"/>
+        /// leave in the parameter.
+        /// </summary>
+        public List<IOperation>? Given { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether the method can leave the local in a [MovedFrom] parameter again after it has left it there, once that
+        /// is known.
+        /// </summary>
+        public bool? IsGivenAgain { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether the iterator can yield the local again after it has yielded it, once that is known.
+        /// </summary>
+        public bool? IsYieldedAgain { get; set; }
+
+        /// <summary>
         /// Gets or sets the arguments by which the local is passed to a [MovedFrom] parameter, which may leave another container in it.
         /// </summary>
         public List<IArgumentOperation>? MovedBy { get; set; }
@@ -1029,6 +1308,17 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// Gets or sets the places where an iterator yields the local.
         /// </summary>
         public List<IOperation>? Yields { get; set; }
+
+        /// <summary>
+        /// Gets or sets the returns that hand the local to the caller, as it is or passed on inside what they return.
+        /// </summary>
+        public List<IReturnOperation>? Returns { get; set; }
+
+        /// <summary>
+        /// Gets or sets the references to the local that the returns and the places in <see cref="Yields"/> hand out. A hand-off takes
+        /// place where such a reference is evaluated, so what the statement evaluates after it runs after the hand-off.
+        /// </summary>
+        public List<IOperation>? HandedOut { get; set; }
 
         /// <summary>
         /// Gets or sets whether every value that the local is assigned is a container of its own, once that is known.

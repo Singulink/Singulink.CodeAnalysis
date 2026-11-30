@@ -273,6 +273,11 @@ internal sealed class SafeMemberList
     public static bool IsBuiltInUnsafeToCopy(string id) => s_builtInEntries.Value.TryGetValue(id, out var entry) && entry.IsUnsafeToCopy;
 
     /// <summary>
+    /// Gets a value indicating whether the built-in list has a line for an ID, which no file of a project can loosen.
+    /// </summary>
+    public static bool IsBuiltIn(string id) => s_builtInEntries.Value.ContainsKey(id);
+
+    /// <summary>
     /// Gets the entries of the list that ships in the analyzer.
     /// </summary>
     public static IReadOnlyList<SafeListEntry> ParseBuiltIn(List<SafeListError>? errors = null)

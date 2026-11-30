@@ -51,6 +51,8 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// value, on the strength of the check of the method or lambda that it is created from. That check says nothing for a method
         /// group of a member that hands out what its container holds, and nothing for a function of generic code that returns a value
         /// of a marked type parameter: with a container bound, its body moves a reference that the caller of the generic still holds.
+        /// A method group of a member that is not checked to return only a container that it owns, as one of an assembly that was not
+        /// built with the analyzer is not, hands out what that member does when it is called by name: a stored container.
         /// </summary>
         private void CheckContainerHandedOutByDelegate(IDelegateCreationOperation operation, IMethodSymbol function, IMethodSymbol invoke)
         {
@@ -62,7 +64,10 @@ public sealed partial class DoNotCopyValueAnalyzer
             }
             else if (operation.Target is IMethodReferenceOperation &&
                 types.IsContainer(returnType) &&
-                (types.HandsOutBoundContainer(function, returnType) || types.IsOpenWithListedMembers(returnType) || types.FollowsInputs(types.GetUse(function), returnType)))
+                (types.HandsOutBoundContainer(function, returnType) ||
+                    types.IsOpenWithListedMembers(returnType) ||
+                    types.FollowsInputs(types.GetUse(function), returnType) ||
+                    types.HandsOutUncheckedContainer(function, returnType, GetDeclaredResultType(function))))
             {
                 Report(Rules.DelegateHandsOutStoredContainer, operation.Target.Syntax, Display(function), returnType);
             }
@@ -72,6 +77,22 @@ public sealed partial class DoNotCopyValueAnalyzer
                 // container: the conversion that would make it stored is not written anywhere.
                 Report(Rules.DelegateHandsOutStoredContainer, operation.Target.Syntax, Display(function), returnType);
             }
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether a delegate is made only to be removed: it is the handler of a '-=' on an event, or the right
+        /// operand of a '-=' or a '-' on delegates. Such a delegate is never called.
+        /// </summary>
+        private static bool IsRemovedDelegate(IDelegateCreationOperation operation)
+        {
+            IOperation current = SkipParenthesesUpward(operation);
+
+            return current.Parent switch {
+                IEventAssignmentOperation { Adds: false } removal => ReferenceEquals(removal.HandlerValue, current),
+                ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Subtract, Type.TypeKind: TypeKind.Delegate } removal => ReferenceEquals(removal.Value, current),
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.Subtract, Type.TypeKind: TypeKind.Delegate } difference => ReferenceEquals(difference.RightOperand, current),
+                _ => false,
+            };
         }
 
         /// <summary>

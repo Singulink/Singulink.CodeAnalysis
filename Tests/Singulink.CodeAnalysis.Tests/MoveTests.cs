@@ -812,6 +812,304 @@ public class MoveTests
         Verify.MovedFromContainerExposed(2, "task", "is passed by reference to 'Interlocked.Exchange<T>(ref T, T)'"),
         Verify.MovedFromContainerExposed(3, "task", "has a reference taken to it"));
 
+    // A local can be left in a [MovedFrom] parameter once. Where the code can reach an assignment that leaves it there from one that
+    // has, without assigning the local anew, the parameter is given the same container again, and what the method moved out of the
+    // parameter in between holds it as well: in a 'for', with a 'goto' back, also from a 'catch' that an exception from a 'try' or
+    // from a 'finally' reaches, and at two places one after the other. On branches of which only one runs, in a loop that assigns
+    // the local anew, and with an assignment of the local whose value is left there, the local is left there once each time.
+    [TestMethod]
+    public Task MovedFrom_ALocalCanBeLeftInTheParameterOnce() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+        using System.Collections.Generic;
+        using Singulink.CodeAnalysis;
+
+        static class Movers
+        {
+            static readonly List<List<Guard>> s_sink = new();
+
+            static List<Guard> NewList() => new() { default };
+
+            static void InAFor([MovedFrom] ref List<Guard> slot)
+            {
+                var list = NewList();
+
+                for (int i = 0; i < 2; i++)
+                {
+                    s_sink.Add(NonCopyable.Move(ref slot));
+                    slot = {|#0:list|};
+                }
+            }
+
+            static void WithAGoto([MovedFrom] ref List<Guard> slot)
+            {
+                var list = NewList();
+                int i = 0;
+            top:
+                s_sink.Add(NonCopyable.Move(ref slot));
+                slot = {|#1:list|};
+
+                if (++i < 2)
+                    goto top;
+            }
+
+            static void OneAfterTheOther([MovedFrom] ref List<Guard> slot)
+            {
+                var list = NewList();
+                slot = {|#2:list|};
+                s_sink.Add(NonCopyable.Move(ref slot));
+                slot = {|#3:list|};
+            }
+
+            static void ThroughACatch([MovedFrom] ref List<Guard> slot)
+            {
+                var list = NewList();
+                int i = 0;
+            top:
+                try
+                {
+                    s_sink.Add(NonCopyable.Move(ref slot));
+                    slot = {|#4:list|};
+
+                    if (++i < 2)
+                        throw new InvalidOperationException();
+                }
+                catch (InvalidOperationException)
+                {
+                    goto top;
+                }
+            }
+
+            static void ThroughAFinallyThatThrows([MovedFrom] ref List<Guard> slot)
+            {
+                var list = NewList();
+            top:
+                try
+                {
+                    try
+                    {
+                        s_sink.Add(NonCopyable.Move(ref slot));
+                        slot = {|#5:list|};
+                    }
+                    finally
+                    {
+                        list = NewList();
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    goto top;
+                }
+            }
+
+            static void OnExclusiveBranches([MovedFrom] ref List<Guard> slot, bool b)
+            {
+                var list = NewList();
+
+                if (b)
+                    slot = list;
+                else
+                    slot = list;
+            }
+
+            static void AssignedAnewInALoop([MovedFrom] ref List<Guard> slot, int n)
+            {
+                var list = NewList();
+                int i = 0;
+            top:
+                s_sink.Add(NonCopyable.Move(ref slot));
+                slot = list;
+                list = NewList();
+
+                if (++i < n)
+                    goto top;
+            }
+
+            static void AnAssignmentLeftInALoop([MovedFrom] ref List<Guard> slot, int n)
+            {
+                List<Guard> list;
+                int i = 0;
+            top:
+                s_sink.Add(NonCopyable.Move(ref slot));
+                slot = list = NewList();
+
+                if (++i < n)
+                    goto top;
+            }
+        }
+
+        {{Sources.Guard}}
+        """,
+        Verify.MovedFromContainerNotOwned(0, "slot"),
+        Verify.MovedFromContainerNotOwned(1, "slot"),
+        Verify.MovedFromContainerNotOwned(2, "slot"),
+        Verify.MovedFromContainerNotOwned(3, "slot"),
+        Verify.MovedFromContainerNotOwned(4, "slot"),
+        Verify.MovedFromContainerNotOwned(5, "slot"));
+
+    // A path from an assignment that leaves the local in a [MovedFrom] parameter in a 'finally' goes on wherever the 'finally' goes:
+    // where each branch that runs it goes, around a loop of any kind, past a 'finally' further out, and where an exception that runs
+    // it goes next. A path from an assignment in a 'catch' with a filter, or in the filter, reaches the 'catch' again through its
+    // filter.
+    [TestMethod]
+    public Task MovedFrom_ALocalLeftInTheParameterInAFinallyOrACatchIsJudgedOnThePathsOnFromThere() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+        using System.Collections.Generic;
+        using Singulink.CodeAnalysis;
+
+        static class Movers
+        {
+            static readonly List<List<Guard>> s_sink = new();
+
+            static List<Guard> NewList() => new() { default };
+
+            static void InAFor([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+
+                for (int i = 0; i < rounds; i++)
+                {
+                    try { s_sink.Add(NonCopyable.Move(ref current)); }
+                    finally { current = {|#0:spare|}; }
+                }
+            }
+
+            static void ThenAfterTheStatement([MovedFrom] ref List<Guard> current)
+            {
+                var spare = NewList();
+
+                try { s_sink.Add(NonCopyable.Move(ref current)); }
+                finally { current = {|#1:spare|}; }
+
+                s_sink.Add(NonCopyable.Move(ref current));
+                current = {|#2:spare|};
+            }
+
+            static void InAWhile([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+                int i = 0;
+
+                while (i++ < rounds)
+                {
+                    try { s_sink.Add(NonCopyable.Move(ref current)); }
+                    finally { current = {|#3:spare|}; }
+                }
+            }
+
+            static void WithAGoto([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+                int i = 0;
+            top:
+                try { s_sink.Add(NonCopyable.Move(ref current)); }
+                finally { current = {|#4:spare|}; }
+
+                if (++i < rounds)
+                    goto top;
+            }
+
+            static void InANestedFinally([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+
+                for (int i = 0; i < rounds; i++)
+                {
+                    try
+                    {
+                        try { s_sink.Add(NonCopyable.Move(ref current)); }
+                        finally { current = {|#5:spare|}; }
+                    }
+                    finally { s_sink.Clear(); }
+                }
+            }
+
+            static void OnABranchInTheFinally([MovedFrom] ref List<Guard> current, int rounds, bool b)
+            {
+                var spare = NewList();
+
+                for (int i = 0; i < rounds; i++)
+                {
+                    try { s_sink.Add(NonCopyable.Move(ref current)); }
+                    finally
+                    {
+                        if (b)
+                            current = {|#6:spare|};
+                        else
+                            current = NewList();
+                    }
+                }
+            }
+
+            static void ThroughAnException([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+                int i = 0;
+            top:
+                try
+                {
+                    try { s_sink.Add(NonCopyable.Move(ref current)); }
+                    finally { current = {|#7:spare|}; }
+                }
+                catch (InvalidOperationException) when (++i < rounds)
+                {
+                    goto top;
+                }
+            }
+
+            static void InACatchWithAFilter([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+
+                for (int i = 0; i < rounds; i++)
+                {
+                    try
+                    {
+                        s_sink.Clear();
+                    }
+                    catch (InvalidOperationException) when (i > 0)
+                    {
+                        s_sink.Add(NonCopyable.Move(ref current));
+                        current = {|#8:spare|};
+                    }
+                }
+            }
+
+            static void InAFilter([MovedFrom] ref List<Guard> current, int rounds)
+            {
+                var spare = NewList();
+
+                for (int i = 0; i < rounds; i++)
+                {
+                    try { s_sink.Add(NonCopyable.Move(ref current)); }
+                    catch (InvalidOperationException) when ((current = {|#9:spare|}) is not null) { }
+                }
+            }
+
+            // Once each time where no path leaves the local there again.
+            static void Once([MovedFrom] ref List<Guard> current)
+            {
+                var spare = NewList();
+
+                try { s_sink.Add(NonCopyable.Move(ref current)); }
+                finally { current = spare; }
+            }
+        }
+
+        {{Sources.Guard}}
+        """,
+        Verify.MovedFromContainerNotOwned(0, "current"),
+        Verify.MovedFromContainerNotOwned(1, "current"),
+        Verify.MovedFromContainerNotOwned(2, "current"),
+        Verify.MovedFromContainerNotOwned(3, "current"),
+        Verify.MovedFromContainerNotOwned(4, "current"),
+        Verify.MovedFromContainerNotOwned(5, "current"),
+        Verify.MovedFromContainerNotOwned(6, "current"),
+        Verify.MovedFromContainerNotOwned(7, "current"),
+        Verify.MovedFromContainerNotOwned(8, "current"),
+        Verify.MovedFromContainerNotOwned(9, "current"));
+
     [TestMethod]
     public Task MovedFrom_AParameterThatGenericCodePassesToIsNotTheMethodsOwn() => Verify.AnalyzerAsync(
         $$"""

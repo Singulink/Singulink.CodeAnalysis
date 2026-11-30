@@ -93,6 +93,14 @@ public sealed partial class DoNotCopyValueAnalyzer
                     return DescribeReferenceHandedBack(GetReceiverParameter(property.Property), property.Property, property.Type) ??
                         types.DescribeWhatIsHandedBack(property.Property, property.Type, holder, isArgument: property.Property.ContainingType is { IsExtension: true });
 
+                // An index from the end or a range calls the indexer or Slice on the container, which hands back what it does where it
+                // is called by name. Where a member is judged, what the range passes on is followed by itself: see the default.
+                case IImplicitIndexerReferenceOperation implicitIndexer when member is null && ReferenceEquals(current, implicitIndexer.Instance):
+                    made = implicitIndexer;
+                    return DescribeReferenceHandedBack(GetReceiverParameter(implicitIndexer.IndexerSymbol), implicitIndexer.IndexerSymbol, implicitIndexer.Type) ??
+                        types.DescribeWhatIsHandedBack(
+                            implicitIndexer.IndexerSymbol, implicitIndexer.Type, holder, isArgument: implicitIndexer.IndexerSymbol.ContainingType is { IsExtension: true });
+
                 // A user-defined operator or conversion is a call of its method.
                 case IConversionOperation { OperatorMethod: { } operatorMethod } conversion:
                     made = conversion;
@@ -613,24 +621,29 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// Gets the first member that a use of a local carries and that keeps the local which it is given, with the parameter that
         /// receives it. Null if there is none.
         /// </summary>
-        private (ISymbol Member, IParameterSymbol Receiving)? FindBoundMemberThatKeeps(IOperation reference)
+        /// <param name="reference">The reference to the local.</param>
+        /// <param name="except">A member that is judged apart, as the length of an index from the end is: see
+        /// <see cref="NoteContainerLocalReference"/>.</param>
+        private (ISymbol Member, IParameterSymbol Receiving)? FindBoundMemberThatKeeps(IOperation reference, ISymbol? except = null)
         {
             var members = new List<(ISymbol Member, IParameterSymbol? Receiving, IOperation Operand)>();
             CollectCarriedMembers(reference, members);
 
             foreach (var (member, receiving, operand) in members)
             {
-                if (receiving is null)
-                    continue;
-
-                // A member that hands back what this does not follow is one that the local goes to as well.
-                var made = DescribeWhatIsMade(operand, operand.Type, out _, member);
-
-                if (made is MadeOfContainer.NotFollowed || JudgeWhatReceives(receiving, member, null, made) is not ReceivedContainer.Used)
+                if (receiving is not null && !SymbolEqualityComparer.Default.Equals(member, except) && KeepsAsBoundMember(member, receiving, operand))
                     return (member, receiving);
             }
 
             return null;
+        }
+
+        // Whether a member that a use binds keeps what its parameter receives. A member that hands back what this does not follow is
+        // one that the local goes to as well.
+        private bool KeepsAsBoundMember(ISymbol member, IParameterSymbol receiving, IOperation operand)
+        {
+            var made = DescribeWhatIsMade(operand, operand.Type, out _, member);
+            return made is MadeOfContainer.NotFollowed || JudgeWhatReceives(receiving, member, null, made) is not ReceivedContainer.Used;
         }
 
         /// <summary>

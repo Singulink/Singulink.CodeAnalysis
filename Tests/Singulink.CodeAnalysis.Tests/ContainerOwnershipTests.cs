@@ -304,6 +304,49 @@ public class ContainerOwnershipTests
         Verify.ReadFromStoredContainer(4, "'await'", "Guard", canBeMoved: false),
         Verify.ReadFromStoredContainer(5, "'await'", "Guard", canBeMoved: false));
 
+    // A delegate that is made only to be removed from an event or from another delegate is never called, so no container comes out of
+    // it: '-=' on an event or a delegate, and the right operand of '-'. The left operand of '-' can be what the result calls.
+    [TestMethod]
+    public Task Delegate_ThatIsRemovedHandsOutNothing() => Verify.AnalyzerAsync(
+        $$"""
+        using System;
+        using System.Collections.Generic;
+        using System.Threading.Tasks;
+        using Singulink.CodeAnalysis;
+
+        sealed class Bag<[NonCopyable] T>
+        {
+            private T _item = default!;
+
+            public T Take() => NonCopyable.Move(ref _item);
+        }
+
+        sealed class C
+        {
+            readonly Bag<Task<Guard>> _bag = new();
+            readonly Queue<Task<Guard>> _queue = new();
+            Func<Task<Guard>>? _takers;
+
+            event Func<Task<Guard>>? Taken;
+
+            void Added() => Taken += {|#0:_queue.Dequeue|};
+
+            void Removed()
+            {
+                Taken -= _queue.Dequeue;
+                Taken -= _bag.Take;
+                _takers -= _queue.Dequeue;
+                _takers = _takers - _bag.Take;
+            }
+
+            Func<Task<Guard>>? Left(Func<Task<Guard>> other) => {|#1:_bag.Take|} - other;
+        }
+
+        {{Sources.Guard}}
+        """,
+        Verify.DelegateHandsOutStoredContainer(0, "Queue<Task<Guard>>.Dequeue()", "System.Threading.Tasks.Task<Guard>"),
+        Verify.DelegateHandsOutStoredContainer(1, "Bag<Task<Guard>>.Take()", "System.Threading.Tasks.Task<Guard>"));
+
     [TestMethod]
     public Task Local_ThatHoldsContainersOfContainersIsHeldToWhatIsAllowed() => Verify.AnalyzerAsync(
         $$"""

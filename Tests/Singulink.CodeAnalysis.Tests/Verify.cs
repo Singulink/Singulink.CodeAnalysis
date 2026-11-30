@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+﻿using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -1140,11 +1140,12 @@ internal static class Verify
     /// <param name="type">The non-copyable type.</param>
     /// <param name="variable">The name of the loop's variable.</param>
     /// <param name="list">The list as the loop names it, or "list" where the loop has an expression there.</param>
-    public static DiagnosticResult ForEachOverStoredList(int location, string type, string variable, string list) =>
+    /// <param name="because">What the message says about why the list is stored, if anything.</param>
+    public static DiagnosticResult ForEachOverStoredList(int location, string type, string variable, string list, string? because = null) =>
         Diagnostic(
             DiagnosticIds.ReadFromStoredContainer,
             location,
-            $"'foreach' hands out a copy of non-copyable type '{type}' because it reads from a stored value. Read from a new value, take the value " +
+            $"'foreach' hands out a copy of non-copyable type '{type}' because it reads from a stored value{Because(because)}. Read from a new value, take the value " +
             $"out with a member that removes it, or loop over references to the elements with 'foreach (ref var {variable} in CollectionsMarshal.AsSpan({list}))'.");
 
     /// <summary>

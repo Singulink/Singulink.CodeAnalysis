@@ -888,6 +888,12 @@ public sealed partial class DoNotCopyValueAnalyzer
                 case IPropertyReferenceOperation propertyReference when ReferenceEquals(propertyReference.Instance, current):
                     return ClassifyReceiver(propertyReference, CanKeepReference(propertyReference));
 
+                // An index from the end or a range on an object calls a length and an indexer or Slice on the reference that the
+                // variable holds, as 'list[list.Count - 1]' and 'list.Slice(1, list.Count - 1)' do. On a struct the compiler can
+                // give the members a reference to the variable, which is taken for one that a reference can outlive.
+                case IImplicitIndexerReferenceOperation implicitIndexer when ReferenceEquals(implicitIndexer.Instance, current) && current.Type is { IsReferenceType: true }:
+                    return UseWhereAccessorsRun(implicitIndexer);
+
                 case IMemberReferenceOperation memberReference when ReferenceEquals(memberReference.Instance, current):
                     // A field of an object, an event, or a method that a delegate is made of, which takes a struct by value.
                     return memberReference is IFieldReferenceOperation { Field.RefKind: not RefKind.None }
@@ -956,7 +962,7 @@ public sealed partial class DoNotCopyValueAnalyzer
             // for, and each of the others is a use of its own, before it.
             VariableUse UseWhereAccessorsRun(IOperation member)
             {
-                if (member is not (IPropertyReferenceOperation or IEventReferenceOperation))
+                if (member is not (IPropertyReferenceOperation or IEventReferenceOperation or IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol }))
                     return Read(member);
 
                 var places = new List<IOperation>();

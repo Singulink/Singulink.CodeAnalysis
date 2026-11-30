@@ -189,6 +189,11 @@ public sealed partial class DoNotCopyValueAnalyzer
             if (!allowsImplicitMoves || !IsOfMovableKind(variable) || !CanMatterAsNew(reference) || !IsMovable(variable))
                 return false;
 
+            // A container that the method has handed to the caller or to the consumer of an iterator by the time the reference runs,
+            // and that the local still holds, is not its own to take from there.
+            if (reference is ILocalReferenceOperation container && IsReferenceContainer(container.Local.Type) && IsHandedOutBefore(container))
+                return false;
+
             // The second walk of a member takes a hand-off for a last use, to find the reports that it made.
             if (handOffs?.Contains(MemberFlow.GetKey(reference)) is true)
                 return true;
@@ -492,10 +497,10 @@ public sealed partial class DoNotCopyValueAnalyzer
             if (!IsLocalOfItsOwn(local))
                 return false;
 
-            // What an iterator has yielded is in the hands of its consumer. And a local that was passed to anything, or that had an
-            // element used in place, is not moved from, though the method may still return it.
-            var use = GetContainerLocals()[local];
-            return use.Yields is null && !use.IsUsedLoosely;
+            // A local that was passed to anything, or that had an element used in place, is not moved from, though the method may still
+            // return it. What an iterator has yielded is in the hands of its consumer where a reference runs after the 'yield return':
+            // see IsMovedAtLastUse.
+            return !GetContainerLocals()[local].IsUsedLoosely;
         }
 
         /// <summary>

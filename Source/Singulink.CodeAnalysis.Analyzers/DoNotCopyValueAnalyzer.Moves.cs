@@ -313,8 +313,13 @@ public sealed partial class DoNotCopyValueAnalyzer
         /// </summary>
         /// <param name="value">The value that is passed.</param>
         /// <param name="at">The argument that passes it. What that call leaves in the local says nothing about what went in.</param>
+        /// <remarks>
+        /// A local that the method has handed out by the time of the move, in a 'finally' after a 'return' of it or after a 'yield
+        /// return' of it, and that still holds what it handed out, is not its own there: see <see cref="FindHandOffBefore"/>. Where the
+        /// paths do not decide, the move is judged as any other.
+        /// </remarks>
         private bool IsOwnedForMove(IOperation value, IArgumentOperation at) => !types.IsContainer(value.Type) || SkipParentheses(value) switch {
-            ILocalReferenceOperation { Local: var moved } => IsLocalOfItsOwn(moved, movedAt: at),
+            ILocalReferenceOperation { Local: var moved } reference => IsLocalOfItsOwn(moved, movedAt: at) && FindHandOffBefore(reference, out _) is null,
             IParameterReferenceOperation { Parameter: var passedOn } reference => IsOwnedMovedFromParameter(passedOn, reference),
             _ => false,
         };
