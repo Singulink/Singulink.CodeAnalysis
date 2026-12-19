@@ -1,5 +1,3 @@
-<div class="article">
-
 # Returning a Container
 
 The result of a call is a new value, so a method hands over the container that it returns. This page says which containers a method may return as its own, and gives the mark for one that it keeps.
@@ -55,5 +53,3 @@ holder.GetGuardsFor("a").Add(myLock.Enter());              // OK: used in place
 ```
 
 Overrides and delegates must keep `[Borrowed]` like the other marks: see [Borrowed Mark](keeping-marks.md#borrowed-mark).
-
-</div>

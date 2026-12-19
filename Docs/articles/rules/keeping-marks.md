@@ -1,5 +1,3 @@
-<div class="article">
-
 # Keeping Marks on Overrides and Delegates
 
 A mark is a promise to the callers of a member, and they may call it through an override, an implementation or a delegate. So each mark must hold for everything that stands for the member. This page gathers those rules. Breaking any of them gets SCA1040.
@@ -136,5 +134,3 @@ static void Take([MovedFrom] ref LockGuard guard) { guard = default; }
 
 Taker taker = Take;                         // SCA1040: the delegate's parameter is not [MovedFrom]
 ```
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Patterns, Deconstruction and Tuples
 
 Patterns, deconstructions and tuples read from a value without naming a member. This page says how they read, and where one pattern would give one value to two variables.
@@ -161,5 +159,3 @@ var next = options with { Size = 2 };            // OK where 'options' is a loca
 ```
 
 <xref:System.Object.MemberwiseClone> is under [Cloning](declarations.md#cloning).
-
-</div>

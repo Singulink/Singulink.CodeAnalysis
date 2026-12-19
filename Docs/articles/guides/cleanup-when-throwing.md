@@ -1,5 +1,3 @@
-<div class="article">
-
 # Cleaning Up When Something Throws
 
 A method that acquires a guard often has to release it if the setup that follows fails. This page shows the shape that the analyzer keeps clean, "acquire, set up, commit, or dispose on failure", and how to hand the guard to a member instead.
@@ -139,5 +137,3 @@ catch { scope.Dispose(); throw; }
 See [Writing a Move Method](writing-a-move.md) for the rules of such a parameter.
 
 The exact rules of the commit: [Commit at the End of a Try Block](../rules/commit.md).
-
-</div>

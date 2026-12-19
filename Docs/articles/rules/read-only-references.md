@@ -1,5 +1,3 @@
-<div class="article">
-
 # Read-only References and Temporary Copies
 
 The compiler does not let a member change a value behind a read-only reference. It runs a member that is not `readonly` on a copy instead, and what the member changes is lost: a `Dispose` through `in` releases a copy and leaves the caller's guard held. This page gives the rules for read-only references and for the other copies that the compiler makes by itself.
@@ -203,5 +201,3 @@ if (session is { Lease.IsHeld: true }) { }                 // OK: a readonly mem
 ## Nested Initializers
 
 A nested initializer works in place. `new Holder { Guard = { Count = 1 } }` sets members of the field of the new object where the field is, and copies nothing.
-
-</div>

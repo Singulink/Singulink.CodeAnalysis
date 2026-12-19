@@ -1,5 +1,3 @@
-<div class="article">
-
 # Turning Rules Down
 
 Each kind of warning has an ID of its own, so that a project can turn one down without the others. This page shows the ways to turn things down, from the narrowest to the widest.
@@ -78,5 +76,3 @@ A project that turns on the updated memory safety rules of C# gets every report 
 | Every error of the project | `NonCopyableErrorsAsWarnings` set to `true`, which makes the analyzer report as under the current rules |
 
 `.editorconfig`, `.globalconfig`, `NoWarn` and `[SuppressMessage]` have no effect on an error. In an unsafe context and at a marked declaration, all of them but `[SuppressMessage]` turn the warning off. See [Updated Memory Safety Rules](../rules/updated-memory-safety-rules.md#suppressing-the-warning).
-
-</div>

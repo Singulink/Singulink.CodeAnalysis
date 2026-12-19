@@ -1,5 +1,3 @@
-<div class="article">
-
 # What Counts as Able to Throw
 
 Two rules ask whether anything can throw: [the commit at the end of a try block](commit.md), after its store, and [a `[MovedFrom]` parameter](moved-from.md#between-the-read-and-the-reset), between its read and its reset. Both use one closed list of the operations that cannot throw and run no other code. Whatever is not on it counts as a call.
@@ -156,5 +154,3 @@ catch { guard.Dispose(); throw; }                                        // SCA1
 ```
 
 One thing is stricter between the read and the reset. A by-value read of a non-copyable value, or of a container, through another reference gets a warning there even where that reference is known to refer to something. If the two references refer to the same variable, the read is a second read of the same value.
-
-</div>

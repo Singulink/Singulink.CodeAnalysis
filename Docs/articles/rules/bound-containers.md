@@ -1,5 +1,3 @@
-<div class="article">
-
 # Containers Bound to a Type Parameter
 
 A caller can bind a container, such as a task or a list, to a marked type parameter: `NonCopyable.Move(ref task)` does, and so does a `Pool<Task<LockGuard>>`. Nothing inside the generic can tell. This page gives the rules that keep the generic from handing the container out untyped, and that keep the callers from treating what it hands out as new.
@@ -144,5 +142,3 @@ An object of a class that derives from a framework container, or of a type whose
 // With class Guards : List<LockGuard>
 Func<List<LockGuard>> asList = make;                   // SCA1031: Guards is stored where it becomes a List<LockGuard>
 ```
-
-</div>

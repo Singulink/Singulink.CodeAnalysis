@@ -1,5 +1,3 @@
-<div class="article">
-
 # Boxes and Unions
 
 A box holds one value. A new value moves into it, and a stored value is copied into it. This page gives the rules. Converting a container is under [Containers and Conversions](conversions.md).
@@ -96,5 +94,3 @@ A type pattern between a struct and a type parameter goes through a box, in both
 | From a value of a type parameter to a struct | The compiler boxes and unboxes: `item is Lease (var read, var write)` on a marked `T` takes a copy out of a box | SCA1001 |
 | From a struct to a type parameter | The result can be the box itself: `guard is T t` boxes a copy of a stored guard | SCA1004 |
 | A bare test, `item is LockGuard` or `guard is T` | Nothing is copied | OK |
-
-</div>

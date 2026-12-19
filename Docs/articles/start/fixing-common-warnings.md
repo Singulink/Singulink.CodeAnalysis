@@ -1,5 +1,3 @@
-<div class="article">
-
 # Fixing Common Warnings
 
 Most warnings are fixed in one of a few ways. Find the situation that matches your code: each one shows the warning and the fix side by side.
@@ -121,5 +119,3 @@ Here is where to go from here:
 - [New and Stored Values](new-and-stored-values.md) - The idea behind every one of these fixes.
 - [Why Am I Seeing This?](why-am-i-seeing-this.md) - If the warnings came with a library that you use.
 - [All Diagnostics](../all-diagnostics.md) - The article for every ID.
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # How the Attributes Are Recognized
 
 The analyzer reads six attributes. This page gives the exact rule for when a class is one of them, the mistakes in declaring one that it warns about, and what a mark of your own can say. [Marking a Struct](../guides/marking-a-struct.md) shows how to use them.
@@ -111,5 +109,3 @@ A mark that sets the value in its own code is read as if it did not set it. That
 > [NativeHandle(unsafeToCopy: true)]
 > public struct NativeBuffer { }   // unsafe to copy
 > ```
-
-</div>

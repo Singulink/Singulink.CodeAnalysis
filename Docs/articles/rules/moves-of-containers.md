@@ -1,5 +1,3 @@
-<div class="article">
-
 # Moving Containers and Generic Moves
 
 A value of a non-copyable type has one holder by construction, so it can be moved out of anything that can be passed by `ref`. A container is a reference, and copying a reference is allowed, so moving one requires more. This page gives the rules for moving a container, for a `[MovedFrom]` parameter of a container type, and for a generic move.
@@ -123,5 +121,3 @@ static T TakeOrCached([MovedFrom] ref T value)
 A method that returns something else on purpose, such as a swap with a slot that it keeps, marks its return value `[return: Borrowed]`. Its callers then treat a container that it hands out as stored, and a local that they passed to it as no longer their own. There is no mark for leaving something else behind.
 
 The pure move is also what lets a caller read from a container that it moved: see [What the Generic Hands Out Is Stored](bound-containers.md#what-the-generic-hands-out-is-stored).
-
-</div>

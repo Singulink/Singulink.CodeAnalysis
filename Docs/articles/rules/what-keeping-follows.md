@@ -1,5 +1,3 @@
-<div class="article">
-
 # What the Keeping Check Follows
 
 The check of [a container parameter that is not `[Kept]`](keeping-containers.md) follows the parameter wherever the method's code takes it. This page gives every route. Each route gets SCA1032 where the container ends up kept.
@@ -279,5 +277,3 @@ void Dyn(List<LockGuard> guards)
     d.Take(guards);                                // SCA1032
 }
 ```
-
-</div>

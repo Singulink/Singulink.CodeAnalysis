@@ -1,5 +1,3 @@
-<div class="article">
-
 # Marking a Struct
 
 A struct whose instances each own something, such as a lock, a handle or a rented buffer, is marked `[NonCopyable]`. This page shows the two ways to get the attribute, the mistakes in declaring one that the analyzer warns about, and how to say that a copy of a struct is unsafe.
@@ -186,5 +184,3 @@ Here is where to go from here:
 
 - [Marking a Type Parameter](marking-a-type-parameter.md) - Generic types that hold your structs.
 - [Sharing Your Library](libraries.md) - Letting the analyzer reach the projects that use your structs.
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Differences From Roslyn's Rule
 
 The rules for values come from the `RS0042` rule ("Do not copy value") of Roslyn's own analyzers, which are made for use inside the Roslyn repository and are not documented or supported for other projects. This page lists how this analyzer differs from it, for C#. Where the RS0042 column says *Not described*, the row says what this analyzer does, and this page does not describe what RS0042 does there.
@@ -35,5 +33,3 @@ The rules for values come from the `RS0042` rule ("Do not copy value") of Roslyn
 | Records and clones | A field of a non-copyable type in a record, and a <xref:System.Object.MemberwiseClone> that copies one, get a warning |  Not described |
 | Built-in non-copyable types | <xref:System.Threading.SpinLock>, <xref:System.Runtime.InteropServices.GCHandle> and other structs of the framework are [built-in non-copyable types](../guides/built-in-types.md), and a project can leave them all out |  Not described |
 | Arglist | A non-copyable value passed in an `__arglist` gets a warning | Fails on it |
-
-</div>

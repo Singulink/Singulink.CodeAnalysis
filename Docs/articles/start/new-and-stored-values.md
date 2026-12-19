@@ -1,5 +1,3 @@
-<div class="article">
-
 # New and Stored Values
 
 Every warning of the analyzer comes down to one question: does something else still hold this value? This page explains the two answers. With them you can read most warnings and see how to fix them.
@@ -111,5 +109,3 @@ Here is where to go from here:
 - [Fixing Common Warnings](fixing-common-warnings.md) - The handful of fixes that cover most warnings.
 - [Moving Values](../guides/moving-values.md) - Handing a value on when the last use is not enough.
 - [New and Stored Values in Detail](../rules/new-and-stored-values.md) - Every case, including a few values that look new but are stored. Read it when a warning surprises you.
-
-</div>

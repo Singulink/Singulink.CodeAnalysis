@@ -1,5 +1,3 @@
-<div class="article">
-
 # Copies You Cannot See
 
 The compiler makes some copies by itself, where the code shows no assignment and no argument. A `Dispose` that runs on such a copy releases the copy and leaves the original held. This page shows where these copies come from, and how to avoid them.
@@ -104,5 +102,3 @@ var created = CreateOptions() with { Size = 1 }; // OK
 ## Other Constructs
 
 A few more constructs pass one value to two places: combined delegates, user-defined `&&` and `||`, an indexer with `+=`, and an interpolated-string handler that takes an argument. A spread reads every element by value. You get a warning where a non-copyable value goes through one of them. See [Copies the Compiler Makes](../rules/compiler-copies.md).
-
-</div>

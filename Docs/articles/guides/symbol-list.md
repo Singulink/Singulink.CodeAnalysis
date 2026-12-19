@@ -1,5 +1,3 @@
-<div class="article">
-
 # Symbol List
 
 The symbol list tells the analyzer what it cannot see for itself in code that you cannot mark: which members of a library's generics make no copy, which structs are non-copyable, which assemblies to trust. It is made of the [built-in framework symbol list](../rules/framework-symbol-list.md), which the analyzer ships for the framework, and the symbol list files of the project. This page shows where the files go and the lines that you will use most.
@@ -151,5 +149,3 @@ See [Code Not Built With the Analyzer](../rules/unchecked-code.md).
 ## Built-in Non-copyable Types
 
 The [built-in framework symbol list](../rules/framework-symbol-list.md) makes some structs of the framework non-copyable, the built-in non-copyable types, such as <xref:System.Runtime.InteropServices.GCHandle> and <xref:System.Threading.SpinLock>. The analyzer checks them in a project that references one of the two packages directly, but not in a project that gets the analyzer only through a library. See [Built-in Non-copyable Types](built-in-types.md).
-
-</div>

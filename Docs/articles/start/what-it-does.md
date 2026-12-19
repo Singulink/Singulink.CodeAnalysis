@@ -1,5 +1,3 @@
-<div class="article">
-
 # What the Analyzer Does
 
 Singulink.CodeAnalysis is a set of Roslyn analyzers that warn about every place where C# code copies a struct that must not be copied. This page shows the problem it solves, what a warning looks like and what the analyzer promises.
@@ -109,5 +107,3 @@ Here is where to go from here:
 - [Getting Started](getting-started.md) - Install the analyzer and mark your first struct.
 - [New and Stored Values](new-and-stored-values.md) - The one idea behind every warning.
 - [Why Am I Seeing This?](why-am-i-seeing-this.md) - If the warnings came with a library that you use.
-
-</div>

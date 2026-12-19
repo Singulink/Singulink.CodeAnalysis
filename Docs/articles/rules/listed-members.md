@@ -1,5 +1,3 @@
-<div class="article">
-
 # What a Member on the Symbol List Hands Out
 
 A member of an unmarked generic that is on the [symbol list](symbol-list-format.md) may be used with a non-copyable type. This page says what such a member hands out: a new value, or a copy that gets a warning.
@@ -201,5 +199,3 @@ Where a source is not made in the method that hands out its task, as in a pool o
 The same goes for a value task source. An <xref:System.Threading.Tasks.Sources.IValueTaskSource`1.GetResult*?displayProperty=nameWithType> that returns `_core.GetResult(token)` from a <xref:System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore`1> reads the result out of a stored struct, which keeps it until the source is reset (SCA1030).
 
 The contract of the interface is that the result is taken once for each token, and nothing in the code shows that. Two value tasks made from one source and token are under [What Is Not Covered](not-covered.md). A library that builds its value tasks on such a source suppresses the warning at that one line of each source.
-
-</div>

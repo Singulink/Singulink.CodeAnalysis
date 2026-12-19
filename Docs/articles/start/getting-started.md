@@ -1,5 +1,3 @@
-<div class="article">
-
 # Getting Started
 
 This page adds the analyzer to a project, marks a first struct, shows the everyday code that is fine, and walks through a first warning.
@@ -151,5 +149,3 @@ Here is where to go from here:
 - [New and Stored Values](new-and-stored-values.md) - Why one line is a copy and the next is not.
 - [Fixing Common Warnings](fixing-common-warnings.md) - The handful of fixes that cover most warnings.
 - [All Diagnostics](../all-diagnostics.md) - Every ID, each with an article.
-
-</div>

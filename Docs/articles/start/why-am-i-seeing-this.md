@@ -1,5 +1,3 @@
-<div class="article">
-
 # Why Am I Seeing This?
 
 Your build shows `SCA` warnings, and you never added this analyzer. This page explains where it came from, what it checks in your project and what to do about the warnings.
@@ -80,5 +78,3 @@ Here is where to go from here:
 - [Fixing Common Warnings](fixing-common-warnings.md) - The handful of fixes that cover most warnings.
 - [What the Analyzer Does](what-it-does.md) - The problem it solves, in a few minutes.
 - [New and Stored Values](new-and-stored-values.md) - Why one line is a copy and the next is not.
-
-</div>

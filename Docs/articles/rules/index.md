@@ -1,5 +1,3 @@
-<div class="article">
-
 # Glossary
 
 This section has the exact rules that the analyzer checks, one topic per page. This page explains the words that the rules use, and how each page is laid out.
@@ -113,5 +111,3 @@ Only code in an unsafe context, such as an `unsafe` block or an `unsafe(...)` ex
 #### Temporary Copy
 
 A copy that the compiler makes by itself before it looks into a value: for a member through a read-only reference, for `?.` on a nullable, for a pattern. You get a warning where a member that is not `readonly` runs on a temporary copy, or where a part of one is kept. See [Read-only References and Temporary Copies](read-only-references.md).
-
-</div>

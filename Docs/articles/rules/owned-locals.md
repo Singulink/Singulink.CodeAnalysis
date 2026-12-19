@@ -1,5 +1,3 @@
-<div class="article">
-
 # Locals That the Method Owns
 
 A local that holds a container, such as a list or a task, is the method's own if nothing else can hold the same container. Only such a local may be [returned](returning-containers.md), [moved from](moves-of-containers.md#moving-a-container), and read as a new container at [its last use](last-use.md#locals-that-hold-a-container). This page gives the test.
@@ -323,5 +321,3 @@ var list = new List<LockGuard>();
 Fill(list);
 return list[0];                               // SCA1030: the method's own, but no longer new
 ```
-
-</div>

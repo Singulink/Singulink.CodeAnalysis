@@ -1,5 +1,3 @@
-<div class="article">
-
 # New and Stored Values in Detail
 
 Every rule of the analyzer comes down to one distinction: a value that nothing else holds, and a value that is read from a place that goes on holding it. This page gives the exact rule. [New and Stored Values](../start/new-and-stored-values.md) in Start Here is the short version.
@@ -110,5 +108,3 @@ A `Task<LockGuard>` that a cast, `as` or a pattern gets out of an `object` or a 
 ```cs
 LockGuard held = await (Task<LockGuard>)task;   // SCA1030: a container from a cast is stored
 ```
-
-</div>

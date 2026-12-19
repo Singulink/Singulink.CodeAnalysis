@@ -1,5 +1,3 @@
-<div class="article">
-
 # Symbol List Format
 
 A symbol list file tells the analyzer what it cannot see for itself in code that you cannot mark. This page gives the exact format, every marker, and how entries combine. [Symbol List](../guides/symbol-list.md) shows where the files go and how to use them, and why most projects never need one.
@@ -448,5 +446,3 @@ On a member of an assembly that was not built with the analyzer, two markers say
 - `new` is needed on a member for a container that it hands out to count as new: without it the container is stored. A member of the non-copyable type itself needs it too. For a method that returns a sequence of non-copyable values, `drains` does the same.
 
 See [Code Not Built With the Analyzer](unchecked-code.md).
-
-</div>

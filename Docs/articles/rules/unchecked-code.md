@@ -1,5 +1,3 @@
-<div class="article">
-
 # Code Not Built With the Analyzer
 
 The analyzer checks the code of the project, and of every assembly that was built with it. This page says how it tells such an assembly from one that was not, and what the rules ask of code that was not.
@@ -183,5 +181,3 @@ The line turns off the warning for that assembly and nothing else: its members s
 One thing remains: what is handed over or vouched for. A value passed by value is the callee's from then on, and so is what a `borrows` or a `new` entry or a `trusted` line vouches for.
 
 How this weighs against the rest: [What Is Not Covered](not-covered.md).
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Commit at the End of a Try Block
 
 A `catch` that disposes a guard is a later use of the guard, so a hand-off inside the `try` block is normally not its [last use](last-use.md), and the `catch` gets a warning for using the guard after it (SCA1016). One shape is kept clean: "acquire, set up, commit, or dispose on failure". This page gives its exact rule.
@@ -96,5 +94,3 @@ finally { guard.Dispose(); }         // SCA1016: ...and uses 'guard' after the s
 ```
 
 Where the first thing after the store that can throw is a read or a write through a reference that is not known to refer to something, the message of SCA1016 at the handler names that reference and says how to check it.
-
-</div>

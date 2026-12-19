@@ -1,5 +1,3 @@
-<div class="article">
-
 # MovedFrom Mark
 
 `[MovedFrom]` on a `ref` parameter makes reading that parameter by value a move instead of a copy. In return, the method must reset the parameter before anything else can see the value in two places. This page gives the exact rules that the analyzer checks. A method that breaks one gets SCA1041 unless the section says otherwise.
@@ -367,5 +365,3 @@ Such a helper counts as running nothing between the read and the reset of anothe
 ## Containers, Generic Moves and the Mark
 
 A `[MovedFrom]` parameter of a container type, a generic move and what a move may leave behind have rules of their own: see [Moving Containers and Generic Moves](moves-of-containers.md). Overrides, implementations and delegates must keep the mark: see [Keeping Marks on Overrides and Delegates](keeping-marks.md#movedfrom-mark).
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # What Is Not Covered
 
 Ordinary C# code that is built with the analyzer gets a warning wherever it would copy a non-copyable value. That holds even when the copy is made inside the framework or another library.
@@ -145,5 +143,3 @@ The analyzer needs a compiler of version 5.0 or later, which is that of the .NET
 - **A copy that a newer compiler makes inside syntax that it already knows** is covered once that SDK has been tested.
 
 Code that does not compile, as an editor shows it while you type, gets the compiler's errors and no such warning: it cannot run. The rest of the member is checked as usual.
-
-</div>

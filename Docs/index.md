@@ -1,5 +1,3 @@
-<div class="article">
-
 # Singulink.CodeAnalysis
 
 **Singulink.CodeAnalysis** is a set of Roslyn analyzers that find every place where code copies a struct that must never be copied.
@@ -44,5 +42,3 @@ Here are some additional links to get you started:
 - [API Documentation](api/Singulink.CodeAnalysis.yml) - Browse the attributes and the helpers here.
 - [Chat on Discord](https://discord.gg/EkQhJFsBu6) - Have questions or want to discuss the library? This is the place for all Singulink project discussions.
 - [Github Repo](https://github.com/Singulink/Singulink.CodeAnalysis) - File issues, contribute pull requests or check out the code for yourself!
-
-</div>

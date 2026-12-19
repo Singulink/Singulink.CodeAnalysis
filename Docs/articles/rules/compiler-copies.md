@@ -1,5 +1,3 @@
-<div class="article">
-
 # Copies the Compiler Makes
 
 Some constructs of the language copy a value although the code shows no copy. Most of them look like one use of a value but are two, and those get a warning whatever the value is, even a new one. The others copy a stored value once, and get a warning like any other copy. This page lists them.
@@ -139,5 +137,3 @@ public static class GuardEnumeration
 
 foreach (int id in _guard) { }                // SCA1003: 'GetEnumerator' receives a copy of the field
 ```
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # Containers and Conversions
 
 A container that is converted to a type which no longer mentions the non-copyable type gets a warning, because the code that receives it cannot be checked. This page gives the rule. Boxing a value of a non-copyable type itself is under [Boxes and Unions](boxes.md).
@@ -49,5 +47,3 @@ foreach (IList list in listOfGuardLists) { }                  // SCA1022: each L
 ## What Allows a Conversion
 
 Two things allow a conversion that would otherwise hide the type: variance that keeps the type visible, and a type that the [symbol list](symbol-list-format.md) marks `erasable`. <xref:System.Threading.Tasks.Task`1> is erasable, so `Task plain = EnterAsync();` is allowed. Both are in [Variance and Erasable Types](variance-and-erasable-types.md).
-
-</div>

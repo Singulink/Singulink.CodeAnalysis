@@ -1,5 +1,3 @@
-<div class="article">
-
 # Marked Type Parameters
 
 A generic that does not copy the values of a type parameter says so with `[NonCopyable]` on it. This page gives the exact rules for such a type parameter, for `[RequiresCopyable]`, and for generics that are not marked. [Marking a Type Parameter](../guides/marking-a-type-parameter.md) shows how to write such a generic.
@@ -151,5 +149,3 @@ LockGuard b = Dup(in a);                 // SCA1020: static T Dup<T>(in T value)
 - **Delegate types are exempt:** the method or lambda that a delegate is made from is checked where the delegate is created.
 
 If the generic is yours, mark its type parameter. If it is not, and the member makes no copy, add it to a symbol list file.
-
-</div>

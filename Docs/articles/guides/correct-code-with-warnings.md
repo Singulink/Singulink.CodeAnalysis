@@ -1,5 +1,3 @@
-<div class="article">
-
 # Correct Code That Still Gets a Warning
 
 Four shapes of correct code get a warning all the same. The analyzer follows a value through one method at a time, and it assumes that a value passed by value is gone, so it cannot see that these are right. This page gives the clean form or the suppression for each.
@@ -127,5 +125,3 @@ catch
 `unsafe(lease).Dispose();` covers the statement and copies nothing. An `unsafe { }` block around the statement does the same.
 
 For the race, `unsafe(await loser)` and `unsafe(await winner)` hold each `await`, with the same `#pragma` around them.
-
-</div>

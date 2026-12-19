@@ -1,5 +1,3 @@
-<div class="article">
-
 # Variance and Erasable Types
 
 Two things allow a conversion of a container which would otherwise hide its non-copyable type: variance that keeps the type visible, and an erasable type. This page gives both, as the exceptions to [Containers and Conversions](conversions.md).
@@ -86,5 +84,3 @@ class SortedBag<[NonCopyable] T> : Bag<T>, IProducer<T> { }                   //
 
 class GuardBag<[NonCopyable] T> : Bag<T>, IProducer<T> where T : struct { }   // OK: variance needs a reference type
 ```
-
-</div>

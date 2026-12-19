@@ -1,5 +1,3 @@
-<div class="article">
-
 # Writing a Move Method
 
 A method that takes a value out of its caller's variable, as <xref:Singulink.CodeAnalysis.NonCopyable.Move*?displayProperty=nameWithType> does, marks its `ref` parameter `[MovedFrom]`. Reading the parameter by value is then a move, and in return the method must leave a fresh value behind. This page shows how to write such a method.
@@ -107,5 +105,3 @@ In a `[MovedFrom]` parameter of a task or a list type, a move method may leave o
 An override, an implementation, or a lambda or method group that is converted to a delegate, must have `[MovedFrom]` on exactly the same parameters as the member that it stands for (SCA1040).
 
 The exact rules, with every case: [MovedFrom Mark](../rules/moved-from.md).
-
-</div>

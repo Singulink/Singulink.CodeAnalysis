@@ -1,5 +1,3 @@
-<div class="article">
-
 # Built-in Non-copyable Types
 
 The built-in non-copyable types are the structs of the framework that the analyzer knows as non-copyable, such as <xref:System.Runtime.InteropServices.GCHandle> and <xref:System.Threading.SpinLock>. This page lists them, says which of them are unsafe to copy, when they are checked, and how to change that for all of them or for one.
@@ -59,5 +57,3 @@ T:System.Runtime.InteropServices.GCHandle;copyable
 A `copyable` line takes a struct out completely, also one that is unsafe to copy. A line cannot make one of the five plain non-copyable.
 
 The property does not touch structs marked `[NonCopyable]`, the `noncopyable` and `unsafetocopy` lines of any symbol list file, generic structs over a non-copyable type, or any other entry of the [built-in framework symbol list](../rules/framework-symbol-list.md). The exact rules: [Built-in Non-copyable Types](../rules/msbuild-properties.md#built-in-non-copyable-types).
-
-</div>

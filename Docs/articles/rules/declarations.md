@@ -1,5 +1,3 @@
-<div class="article">
-
 # Fields, Interfaces and Async Members
 
 Some declarations copy a value by themselves, although the code shows no copy: a field of a type that is copied, an auto-property, an iterator, a default interface member, an `async` member, a clone. This page lists them. Their warnings are SCA1005, SCA1008 to SCA1014 and SCA1017.
@@ -258,5 +256,3 @@ Each reason has one ID:
 A use gets two warnings only where it has two reasons, such as `new TaggedPlain<LockGuard>()` of a library whose type parameter is not marked: SCA1009 for the binding, and SCA1020 for the constructor's own code. A `#pragma` or a suppression attribute for SCA1005 does not cover SCA1009.
 
 What the lines of a class that clones itself vouch for, and how to write them: [Clones](symbol-list-format.md#clones).
-
-</div>

@@ -1,5 +1,3 @@
-<div class="article">
-
 # All Diagnostics
 
 Every warning of the analyzer has a diagnostic ID of the form `SCA1001`. Each kind of rule has its own thousand: the `SCA1000`s are the non-copyable rules. All are in the category Reliability, and each ID links to an article with an example and the ways to fix it.
@@ -70,5 +68,3 @@ In a project that turns on the [updated memory safety rules](rules/updated-memor
 | [SCA1047](diagnostics/sca1047.md) | `[NotNullRef]` on a method of the project, to verify and then suppress |
 | [SCA1048](diagnostics/sca1048.md) | A member that is nested too deeply for the analyzer, and was not checked |
 | [SCA1049](diagnostics/sca1049.md) | A non-copyable mark of the project sets `UnsafeToCopy` in its own code, which the analyzer does not read |
-
-</div>

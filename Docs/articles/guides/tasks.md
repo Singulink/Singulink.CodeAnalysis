@@ -1,5 +1,3 @@
-<div class="article">
-
 # Tasks and Async Code
 
 A `Task<LockGuard>` holds its guard until somebody awaits it, and every await of the same task hands out the same guard again. So the analyzer treats a task like a list of one guard. This page shows how to await, store and make such tasks.
@@ -130,5 +128,3 @@ public ValueTask DisposeAsync() { var owner = _lock; _lock = null; return Releas
 #### Awaiters
 
 A custom awaiter that is a non-copyable struct gets a warning (SCA1015): the compiler copies an awaiter when the `await` suspends. Make it a class, or a copyable struct that refers to the state.
-
-</div>

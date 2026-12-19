@@ -1,5 +1,3 @@
-<div class="article">
-
 # Containers in Your API
 
 A method that returns a list or a task of guards hands it over, and a method that takes one only uses it during the call: that is what callers assume. This page shows how an API says otherwise, with `[return: Borrowed]` and `[Kept]`, and what the analyzer checks.
@@ -107,5 +105,3 @@ Here is where to go from here:
 
 - [Writing a Move Method](writing-a-move.md) - Taking a value from the caller with `[MovedFrom]`.
 - [Returning a Container](../rules/returning-containers.md) and [Keeping a Container That Is Passed In](../rules/keeping-containers.md) - The exact rules.
-
-</div>

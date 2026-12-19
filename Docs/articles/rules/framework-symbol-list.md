@@ -1,5 +1,3 @@
-<div class="article">
-
 # Built-in Framework Symbol List
 
 The built-in framework symbol list is the [symbol list](symbol-list-format.md) for .NET's own libraries: it is built into the analyzer and merged with the symbol list files of the project. It has an entry for each member that low-level code reaches for, a line for each static field of a generic type, and a line for each class of the framework that clones itself. Each entry was checked against the runtime's source or its IL. What in the source backs each entry is in [NonCopyableSymbols.evidence.md](https://github.com/Singulink/Singulink.CodeAnalysis/blob/main/Source/Singulink.CodeAnalysis.Analyzers/NonCopyableSymbols.evidence.md), beside the list in the repository.
@@ -240,5 +238,3 @@ These cannot be on the built-in framework symbol list, by design:
 
 > [!TIP]
 > To use a guard in place inside a concurrent dictionary, put the guard in a small class and store that class in the dictionary.
-
-</div>

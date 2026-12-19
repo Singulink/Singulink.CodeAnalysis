@@ -1,5 +1,3 @@
-<div class="article">
-
 # Moving Values
 
 A guard is handed on by moving it, not by copying it. Most of the time the move happens by itself, at the last use of a variable. Where it cannot, <xref:Singulink.CodeAnalysis.NonCopyable.Move*?displayProperty=nameWithType> does it by hand.
@@ -77,5 +75,3 @@ A project that declares the attributes itself has no `NonCopyable.Move`, and wri
 ## Turning the Move at the Last Use Off
 
 A project that wants every hand-off written out can turn the move at the last use off. Then only a move by hand hands a value over: see [Turning Off the Move on the Last Use](../rules/msbuild-properties.md#turning-off-the-move-on-the-last-use).
-
-</div>

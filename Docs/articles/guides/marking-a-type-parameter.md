@@ -1,5 +1,3 @@
-<div class="article">
-
 # Marking a Type Parameter
 
 A generic type of your own, such as a pool or a bag, can hold non-copyable values if it never copies them. It says so with `[NonCopyable]` on its type parameter. This page shows how to write such a generic.
@@ -108,5 +106,3 @@ LockGuard b = Dup(in a);                 // SCA1020: static T Dup<T>(in T value)
 If the generic is yours, mark its type parameter. If it is not, and the member makes no copy, add it to a symbol list file: see [Symbol List](symbol-list.md). Just naming the type gets no warning: a `List<LockGuard>` field is fine.
 
 The exact rules: [Marked Type Parameters](../rules/marked-type-parameters.md).
-
-</div>

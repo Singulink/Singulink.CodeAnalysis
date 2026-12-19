@@ -1,5 +1,3 @@
-<div class="article">
-
 # Lists, Dictionaries and Spans
 
 A collection of guards is fine to hold and to pass around: copying a list copies no guard. What the analyzer watches is how a guard comes back out. This page shows how to use the elements of a collection without copying them.
@@ -113,5 +111,3 @@ A class that derives from a framework collection, such as `class Guards : List<L
 A generic collection of your own marks its type parameter instead: see [Marking a Type Parameter](marking-a-type-parameter.md).
 
 If a library's generic collection is not marked, you get a warning where you use it. The warning gives the line to add to a symbol list file if the collection makes no copy: see [Symbol List](symbol-list.md).
-
-</div>

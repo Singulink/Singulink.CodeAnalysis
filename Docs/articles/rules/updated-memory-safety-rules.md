@@ -1,5 +1,3 @@
-<div class="article">
-
 # Updated Memory Safety Rules
 
 C# has two sets of rules for unsafe code: the current rules, which a project has by default, and the updated memory safety rules, a preview feature of the compiler. Under the updated rules the analyzer reports a copy of a type that is unsafe to copy as an error. Code can take such a report on itself only in an unsafe context, and a declaration only with the modifier `safe` or `unsafe`. Every other non-copyable type is reported the same way under both sets of rules.
@@ -268,5 +266,3 @@ A project that has the updated rules on for other reasons, and is not ready for 
 ```
 
 The analyzer then reports exactly as under the current rules, with an ordinary warning for every report. What else holds for the property: [Errors as Warnings](msbuild-properties.md#errors-as-warnings).
-
-</div>

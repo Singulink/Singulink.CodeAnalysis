@@ -1,5 +1,3 @@
-<div class="article">
-
 # Non-copyable Types
 
 The rules treat two kinds of type specially: non-copyable types, whose values must not be copied, and containers, which hold such values. This page says which types are which. What follows for the declarations of a type is in [Fields, Interfaces and Async Members](declarations.md).
@@ -35,5 +33,3 @@ The [built-in framework symbol list](framework-symbol-list.md) makes some struct
 A **container** is any other type that mentions a non-copyable type: `LockGuard[]`, `List<LockGuard>`, `Task<LockGuard>`, `Span<LockGuard>`. Copying a container copies no element, so that is fine. What the rules control is how it is used: see [What a Member on the Symbol List Hands Out](listed-members.md), [Returning a Container](returning-containers.md) and [Keeping a Container That Is Passed In](keeping-containers.md).
 
 A type that has a container among its base types or its interfaces is a container of the same non-copyable types: `class Guards : List<LockGuard>`, `interface IGuards : IReadOnlyList<LockGuard>`.
-
-</div>

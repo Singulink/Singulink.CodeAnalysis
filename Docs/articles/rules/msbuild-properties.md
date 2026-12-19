@@ -1,5 +1,3 @@
-<div class="article">
-
 # MSBuild Properties
 
 Three MSBuild properties change what the analyzer takes for granted or how it reports. This page gives each one, with what it changes and how to set it.
@@ -78,5 +76,3 @@ A global analyzer configuration file can set the properties as well, as `build_p
 
 - A file that is named `.globalconfig` does.
 - A global configuration file of any other name needs `global_level = 1` or more. Without it the compiler warns that two files set the key (`MultipleGlobalAnalyzerKeys`) and drops it, and the property has no effect.
-
-</div>

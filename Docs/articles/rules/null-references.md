@@ -1,5 +1,3 @@
-<div class="article">
-
 # Null References
 
 A reference can be null: <xref:System.Runtime.CompilerServices.Unsafe.NullRef*?displayProperty=nameWithType> makes one in code that the language calls safe. So the two rules that ask [what can throw](what-can-throw.md) count every read and every store through a reference as able to fail, unless the reference is known to refer to something. This page says when a reference is known to refer to something, and how the `[NotNullRef]` mark proves it.
@@ -227,5 +225,3 @@ internal static class Ensure
 #pragma warning restore SCA1047
 }
 ```
-
-</div>

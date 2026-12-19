@@ -1,5 +1,3 @@
-<div class="article">
-
 # Sharing Your Library
 
 If your library's public API has non-copyable structs, let the analyzer reach the projects that use your library, so that they get a warning when they copy your structs. This page shows how, and how to ship a [symbol list file](symbol-list.md) with the library.
@@ -107,5 +105,3 @@ M:MyLibrary.Options.Copy;clones
 Then suppress SCA1008 on the call: see [SCA1008](../diagnostics/sca1008.md#shipping-a-clones-line).
 
 What the lines of the file can say: [Symbol List](symbol-list.md).
-
-</div>

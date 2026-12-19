@@ -1,5 +1,3 @@
-<div class="article">
-
 # Last Use of a Variable
 
 A variable that is not used again leaves no second copy behind. So where a method uses a variable for the last time, the variable is a new value instead of a stored one. There, every rule allows what it allows for a new value: you can assign it, pass it by value, put it in a tuple or a box, use it in a `using` statement, or match a pattern on it.
@@ -243,5 +241,3 @@ An argument for an `in` or `ref readonly` parameter is passed by reference even 
 - **The variable is not reset.** A read that is not the last use is a copy, and a use after a move by hand finds the default value.
 - **Where the analyzer cannot decide,** the variable is not moved from.
 - **A deconstruction through a `Deconstruct` method** is a use that takes the value: the compiler copies what is deconstructed into a temporary, and a local at its last use is moved into that temporary.
-
-</div>

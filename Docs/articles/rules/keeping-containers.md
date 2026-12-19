@@ -1,5 +1,3 @@
-<div class="article">
-
 # Keeping a Container That Is Passed In
 
 A method that is given a container only uses it during the call, so the caller still owns it afterwards. The caller can fill a list, pass it to helpers and return it as its own. A method that keeps the container says so with `[Kept]` on the parameter. This page gives the exact rule.
@@ -168,5 +166,3 @@ It keeps the task (SCA1032) and reads from a stored one (SCA1030). A lambda made
 - return the `Task<LockGuard>` as it is;
 - take the task through a `[MovedFrom] ref` parameter, which the caller has to own;
 - or suppress the warning in the wrapper.
-
-</div>
